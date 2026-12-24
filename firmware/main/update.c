@@ -1,5 +1,5 @@
-// 远程升级：从后端下载新程序，写进另一块程序区，检查过没问题才切换过去重启。旧的一直留着。
-// 新程序要在 5 分钟内连上服务器、管过大棚、稳稳当当跑满 1 分钟，才算数；不然就退回旧的。中途死机，引导程序也会退回旧的
+// 远程升级：从后端下载新固件并写入备用固件分区，校验通过后切换并重启，原固件保留。
+// 新固件须在 5 分钟内连接服务器、读取到总线数据并稳定运行满 1 分钟，方确认有效，否则回滚；试运行期间异常复位时，由引导程序回滚
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -11,14 +11,14 @@
 #include "esp_timer.h"
 #include "app.h"
 
-#define STEADY 60                           // 秒
-#define GIVE_UP 300
+#define STEADY 60                           // 试运行须达到的稳定运行时间，s
+#define GIVE_UP 300                         // 试运行和下载的时限，s
 
 static gh_ask job;
 static atomic_bool busy;
-static bool trial;                          // 升级后第一次开机，还在试用
-static char to[sizeof job.to];              // 正在试用或者刚失败的是哪一版，存在 NVS 里，空的就是没有
-static char failed[96];                     // 退回来了，等有了时间再报告
+static bool trial;                          // 升级后首次启动，处于试运行阶段
+static char to[sizeof job.to];              // 试运行中或刚回滚的版本号，保存于 NVS，空串表示无
+static char failed[96];                     // 回滚说明，取得系统时间后上报
 
 static const char *version(void) { return esp_app_get_description()->version; }
 
@@ -35,7 +35,7 @@ const char *update_boot(void)
     trial = esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY;
     if (!store_load("update", to, sizeof to) || !to[0]) return NULL;
     if (trial) return "update";
-    if (strcmp(to, version())) snprintf(failed, sizeof failed, "%s 版没有正常工作，已经退回 %s 版", to, version());
+    if (strcmp(to, version())) snprintf(failed, sizeof failed, "%s 版运行异常，已回滚至 %s 版", to, version());
     remember("");
     return failed[0] ? "rollback" : NULL;
 }
@@ -55,14 +55,14 @@ void update_watch(bool up)
         remember("");
         gh_tell_update(net_keep, NULL, t, version(), NULL);
     } else if (s > GIVE_UP) {
-        ESP_LOGE("update", "新程序 5 分钟还没有正常工作，退回旧的");
+        ESP_LOGE("update", "新固件 5 分钟内未正常运行，执行回滚");
         esp_ota_mark_app_invalid_rollback_and_reboot();
     }
 }
 
 bool update_busy(void) { return atomic_load(&busy) || trial; }
 
-static const char *download(void)           // 成功返回 NULL，否则返回为什么没成
+static const char *download(void)           // 成功时返回 NULL，否则返回失败原因
 {
     char url[192];
     esp_app_desc_t d;
@@ -70,20 +70,20 @@ static const char *download(void)           // 成功返回 NULL，否则返回�
     snprintf(url, sizeof url, "http://%s:%lu/firmware/%s", conf.host, (unsigned long)job.port, job.file);
     const esp_http_client_config_t http = {.url = url, .timeout_ms = 10000, .keep_alive_enable = true};
     const esp_https_ota_config_t ota = {.http_config = &http};
-    if (esp_https_ota_begin(&ota, &h) != ESP_OK) return "从后端下载不到新程序";
+    if (esp_https_ota_begin(&ota, &h) != ESP_OK) return "固件下载失败";
     if (esp_https_ota_get_img_desc(h, &d) != ESP_OK || strcmp(d.project_name, esp_app_get_description()->project_name) || strcmp(d.version, job.to)) {
         esp_https_ota_abort(h);
-        return "下载到的不是要的那一版";
+        return "固件版本不符";
     }
     const int64_t end = esp_timer_get_time() + GIVE_UP * 1000000LL;
     esp_err_t e;
     while ((e = esp_https_ota_perform(h)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS && esp_timer_get_time() < end)
-        vTaskDelay(1);                      // 每下一小块就歇一下，不然这个核一直忙，看门狗会以为卡死了
+        vTaskDelay(1);                      // 每接收一块后让出 CPU，避免空闲任务长时间得不到运行而触发看门狗
     if (e != ESP_OK || !esp_https_ota_is_complete_data_received(h)) {
         esp_https_ota_abort(h);
-        return "下载到一半断了，还是原来的版本";
+        return "固件下载中断，仍使用原版本";
     }
-    return esp_https_ota_finish(h) == ESP_OK ? NULL : "新程序是坏的，还是原来的版本";
+    return esp_https_ota_finish(h) == ESP_OK ? NULL : "固件校验失败，仍使用原版本";
 }
 
 static void update_task(void *arg)
@@ -97,7 +97,7 @@ static void update_task(void *arg)
         vTaskDelete(NULL);
     }
     remember(job.to);
-    xEventGroupSetBits(g_close, CLOSING);   // 让核对和控制把手上的存好，最多等 3 秒
+    xEventGroupSetBits(g_close, CLOSING);   // 通知校准与控制任务保存状态，最长等待 3 s
     xEventGroupWaitBits(g_close, CHECK_SAVED | CONTROL_SAVED, pdFALSE, pdTRUE, pdMS_TO_TICKS(3000));
     esp_restart();
 }
@@ -108,6 +108,6 @@ void update_start(const gh_ask *a)
     atomic_store(&busy, true);
     if (xTaskCreatePinnedToCore(update_task, "update", 8192, NULL, 1, NULL, 0) != pdPASS) {
         atomic_store(&busy, false);
-        gh_tell_update(net_keep, NULL, bus_now(), a->to, "控制器内存不够，请重启后再试");
+        gh_tell_update(net_keep, NULL, bus_now(), a->to, "控制器内存不足，请重启后重试");
     }
 }

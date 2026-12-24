@@ -1,10 +1,10 @@
-// 控制和核对的算法。纯 C99，不依赖 ESP-IDF，所以在电脑上也能编译，和 Python 版逐步比较。
+// 控制与校准算法。采用标准 C99 编写，不依赖 ESP-IDF，可在电脑端编译并与 Python 版逐步对比。
 //
-// 每个仿真分钟：
-//     gh_check_step  比较模型和读数，报警，用小车的结果修正读偏，决定要不要派车
-//     gh_check_fix   把读偏的估计打包，交给控制
-//     gh_ctrl_step   按修正后的读数算 8 种设备的开度
-// 不申请内存。核对和控制的状态分开放在两个结构体里，两个任务各管一个，中间只传 gh_fix，不用加锁。
+// 每个仿真分钟依次调用：
+//     gh_check_step  比较模型与读数，报警，根据巡检小车的测量结果更新偏差估计，决定是否派车
+//     gh_check_fix   导出偏差估计，供控制使用
+//     gh_ctrl_step   按校正后的读数计算 8 种设备的开度
+// 不使用动态内存。校准与控制的状态分属两个结构体，由两个任务各自维护，任务间仅传递 gh_fix，无需加锁。
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-// 设备的顺序和接口文档一致
+// 设备顺序与接口文档 docs/protocol.md 一致
 enum { GH_U_HEAT, GH_U_FAN, GH_U_WINDOW, GH_U_CO2, GH_U_SHADE, GH_U_MIST, GH_U_LAMP, GH_U_DRIP, GH_D };
 
 typedef struct {
@@ -23,98 +23,98 @@ typedef struct {
 
 typedef struct {                            // 一个仿真分钟的全部读数
     uint32_t t;                             // 仿真分钟
-    float To, RHo, G;                       // 室外温度 ℃、湿度 %RH、日照 W/m2
-    gh_reading zone[GH_Z];                  // 没读到的区，放上一次的读数
-    uint32_t ok;                            // 第 z 位为 1 表示这一分钟读到了 z 区
-    uint32_t heard;                         // 第 z 位为 1 表示 z 区有回应，哪怕读数不对。有回应就还能开关它的设备
+    float To, RHo, G;                       // 室外温度 ℃、湿度 %RH、日照 W/m²
+    gh_reading zone[GH_Z];                  // 无有效读数的分区保留上一次的值
+    uint32_t ok;                            // 第 z 位为 1 表示分区 z 本分钟的读数有效
+    uint32_t heard;                         // 第 z 位为 1 表示分区 z 有响应。读数无效但有响应时，设备仍可控制
 } gh_sample;
 
-bool gh_sane(const gh_reading *r);          // 读数在不在量程里。不在的当作没读到，比如传感器坏了常见的全 0、全 1
-float gh_hs(float T);                       // 饱和水汽浓度 kg/m3
-float gh_ppm(float X, float T);             // CO2 从 kg/m3 换算成 ppm
+bool gh_sane(const gh_reading *r);          // 读数是否在量程内。超出量程按读取失败处理，如传感器故障时常见的全 0、全 1
+float gh_hs(float T);                       // 饱和水汽浓度，kg/m³
+float gh_ppm(float X, float T);             // CO2 浓度由 kg/m³ 换算为 ppm
 
-typedef struct {                            // 核对的结果，给控制和显示用
+typedef struct {                            // 校准结果，供控制与显示使用
     uint32_t t;
-    float b[GH_Z], bc[GH_Z];                // 湿度、CO2 的读偏
-    float sd[GH_Z];                         // 湿度读偏的标准差：还有多没把握
-    uint32_t doubt;                         // 按位：读数突然变了、小车还没去核实的区
+    float b[GH_Z], bc[GH_Z];                // 湿度、CO2 的偏差估计，%RH、ppm
+    float sd[GH_Z];                         // 湿度偏差估计的标准差，%RH
+    uint32_t doubt;                         // 按位：读数突变、待小车核实的分区
 } gh_fix;
 
 // ---- 控制 ----
-#define GH_PLAN 6                           // 一天最多分几段
+#define GH_PLAN 6                           // 设定计划的最大时段数
 
-typedef struct {                            // 设定计划里的一段：从当天第几分钟起，温度 ℃，湿度 %RH
+typedef struct {                            // 设定计划的一个时段：起始时刻（当日第几分钟），温度 ℃，湿度 %RH
     uint32_t from;
     float T, RH;
 } gh_slot;
 
 typedef struct {
-    gh_slot plan[GH_PLAN];                  // 设定计划，按时间排好。第一段之前用最后一段的
-    uint32_t slots;                         // 一共几段
-    float T_set, RH_set;                    // 这会儿生效的设定值
-    float I[GH_Z][3];                       // 三个 PI 的积分：温度、湿度、CO2
-    float light[GH_Z];                      // 今天累计的光照 mol/m2
-    float u[GH_Z][GH_D];                    // 现在的开度 0～1
-    float manual[GH_Z][GH_D];               // 手动的开度，负数表示自动
-    uint32_t until[GH_Z][GH_D];             // 手动到什么时候交还自动，0 表示一直手动
-    int32_t guard[GH_Z];                    // 保护：1 太热，-1 太冷，0 没事
-    uint32_t blind[GH_Z];                   // 已经多少分钟没有能用的读数
+    gh_slot plan[GH_PLAN];                  // 设定计划，按时间升序；首个时段之前沿用最后一个时段
+    uint32_t slots;                         // 时段数
+    float T_set, RH_set;                    // 当前生效的设定值
+    float I[GH_Z][3];                       // 三个 PI 回路的积分项：温度、湿度、CO2
+    float light[GH_Z];                      // 当日累计光照，mol/m²
+    float u[GH_Z][GH_D];                    // 当前开度，0～1
+    float manual[GH_Z][GH_D];               // 手动开度，负数表示自动
+    uint32_t until[GH_Z][GH_D];             // 手动截止时间，到期恢复自动控制；0 表示不限时
+    int32_t guard[GH_Z];                    // 安全保护状态：1 过热，-1 过冷，0 正常
+    uint32_t blind[GH_Z];                   // 无有效读数的持续时间，min
     uint32_t t;                             // 上一次计算的时间
     uint32_t started;
 } gh_ctrl;
 
 void gh_ctrl_init(gh_ctrl *c);
-void gh_ctrl_step(gh_ctrl *c, const gh_sample *s, const gh_fix *f);             // 结果在 c->u 里
-const char *gh_plan_wrong(const gh_slot *plan, uint32_t slots);                 // 计划不合理就说明原因，没问题返回 NULL
-void gh_plan_use(gh_ctrl *c, uint32_t t);                                       // 按 t 时刻该用的那一段定 T_set、RH_set
+void gh_ctrl_step(gh_ctrl *c, const gh_sample *s, const gh_fix *f);             // 结果写入 c->u
+const char *gh_plan_wrong(const gh_slot *plan, uint32_t slots);                 // 检查设定计划，有效时返回 NULL，否则返回错误说明
+void gh_plan_use(gh_ctrl *c, uint32_t t);                                       // 按 t 时刻所在时段更新 T_set、RH_set
 
-// ---- 核对 ----
-#define GH_N 15                             // 比较最近 15 分钟的“读数 - 模型”
-#define GH_HIST 32                          // 读数留 32 分钟，用来和小车的结果对时间
+// ---- 校准 ----
+#define GH_N 15                             // 残差（读数 - 模型）的窗口长度，min
+#define GH_HIST 32                          // 读数缓存长度，min，用于与小车的测量时段对齐
 
-typedef struct {                            // 小车测完一次发回来的
-    uint32_t id, zone, from, to;            // zone 是 0～3；from～to 是测量的那几分钟
+typedef struct {                            // 小车的单次测量结果
+    uint32_t id, zone, from, to;            // zone 为 0～3；from～to 为测量时段
     float RH, CO2;
 } gh_result;
 
-typedef struct {                            // 这一分钟发生的事
-    uint32_t doubt;                         // 第 z 位为 1：z 区的读数突然变了
-    float jump[GH_Z];                       // “读数 - 模型”突然变了多少
-    int32_t go;                             // 派车去哪个区 0～3，-1 不派，-2 回充电点
-    int32_t checked;                        // 小车核对完哪个区，-1 没有
-    float rh, co2, before, after;           // 固定传感器比小车多读多少；湿度读偏的估计从多少改成多少
-    int32_t late;                           // 派去哪个区的车太久没有结果，-1 没有
+typedef struct {                            // 本分钟发生的事件
+    uint32_t doubt;                         // 第 z 位为 1 表示分区 z 的读数突变
+    float jump[GH_Z];                       // 残差的突变量，%RH
+    int32_t go;                             // 派车的目标分区 0～3，-1 表示不派车，-2 表示返回充电点
+    int32_t checked;                        // 完成校准的分区，-1 表示无
+    float rh, co2, before, after;           // 固定传感器相对小车的偏差；湿度偏差估计更新前、后的值
+    int32_t late;                           // 派车超时未返回结果的分区，-1 表示无
 } gh_events;
 
 typedef struct {
-    float b[GH_Z], bc[GH_Z];                // 湿度、CO2 的读偏
-    float C[GH_Z][4][4];                    // 湿度读偏和模型 3 个系数的协方差
-    float P[GH_Z];                          // CO2 读偏的方差
-    float coef[GH_Z][3];                    // 模型的系数：蒸腾、通风、蒸腾随光变多少。没校准时是 1、1、0
-    float H[GH_Z], S[GH_Z][3];              // 模型的水汽，以及它对 3 个系数的灵敏度
-    float mean[GH_Z], var[GH_Z];            // “读数 - 模型”最近一天的平均，和说不清来源的方差：越大越不信模型
-    float usual[GH_Z];                      // 平时 15 分钟跳变的方差，用来定报警的门槛
-    uint32_t seen[GH_Z];                    // usual 是多少分钟的平均
-    float resid[GH_N][GH_Z];                // 最近 15 分钟的“读数 - 模型”
-    uint32_t good[GH_Z];                    // 按位：这 15 分钟里哪些是真读到的
-    float hy[GH_HIST][GH_Z], hc[GH_HIST][GH_Z];     // 湿度和 CO2 读数，留着和小车比
+    float b[GH_Z], bc[GH_Z];                // 湿度、CO2 的偏差估计
+    float C[GH_Z][4][4];                    // 湿度偏差与 3 个模型系数的协方差矩阵
+    float P[GH_Z];                          // CO2 偏差估计的方差
+    float coef[GH_Z][3];                    // 模型系数：蒸腾、通风、蒸腾光照调制。校准前为 1、1、0
+    float H[GH_Z], S[GH_Z][3];              // 模型水汽浓度，kg/m³，及其对 3 个系数的灵敏度
+    float mean[GH_Z], var[GH_Z];            // 残差近一天的均值和未解释方差；方差越大，模型的权重越低
+    float usual[GH_Z];                      // 残差日常跳变的方差，用于确定突变阈值
+    uint32_t seen[GH_Z];                    // usual 的统计时长，min
+    float resid[GH_N][GH_Z];                // 最近 15 分钟的残差，%RH
+    uint32_t good[GH_Z];                    // 按位：15 分钟窗口内读数有效的分钟
+    float hy[GH_HIST][GH_Z], hc[GH_HIST][GH_Z];     // 湿度、CO2 读数缓存，用于与小车测量值比较
     uint32_t ht[GH_HIST], hok[GH_HIST];
-    uint32_t quiet[GH_Z];                   // 报警以后到这个时候之前不再报
-    uint32_t age, t;                        // 开机后走了几分钟；上一次计算的时间
-    uint32_t started, asked;                // asked 按位：有人要求去看的区
-    float th;                               // 派车的阈值
-    float x;                                // 小车停的地方 m
-    int32_t goal;                           // 正派去哪个区，-1 没有
+    uint32_t quiet[GH_Z];                   // 报警抑制的截止时刻，以 age 计
+    uint32_t age, t;                        // 启动后的运行时长，min；上一次计算的时间
+    uint32_t started, asked;                // asked 按位：用户请求校准的分区
+    float th;                               // 派车阈值，湿度偏差估计的方差
+    float x;                                // 小车位置，距充电点的距离 m
+    int32_t goal;                           // 当前派车的目标分区，-1 表示无
     uint32_t goal_t, goal_id, hold_t;
 } gh_check;
 
 void gh_check_init(gh_check *k);
-// u：上一分钟的开度。res：小车刚发回来的结果，没有就传 NULL。car_ok：小车在线
+// u：上一分钟的开度。res：新到的小车测量结果，无则为 NULL。car_ok：小车是否在线
 void gh_check_step(gh_check *k, const gh_sample *s, const float u[GH_Z][GH_D], const gh_result *res, bool car_ok, gh_events *e);
 void gh_check_fix(const gh_check *k, gh_fix *f);
 
-// ---- 掉电保存。读回来的数据不对就返回 false，什么都不改 ----
-#define GH_SAVED_VERSION 2u                 // 下面两个结构体变了就加 1，旧数据自动作废
+// ---- 掉电保存。读回的数据无效时返回 false，当前状态不变 ----
+#define GH_SAVED_VERSION 2u                 // 以下两个结构体变更时加 1，使旧数据失效
 
 typedef struct {
     uint32_t version, t, slots;

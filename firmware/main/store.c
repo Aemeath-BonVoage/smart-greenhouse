@@ -1,4 +1,4 @@
-// 掉电保存，存进 Flash 的 NVS 分区，写到一半断电，读出来的是上一份。出厂时写好的配置在另一个分区，恢复出厂设置也不会丢
+// 掉电保存：数据写入 Flash 的 NVS 分区，写入中途掉电时仍可读出上一份完整数据。出厂配置位于独立分区，清除运行数据时不受影响
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "app.h"
@@ -10,7 +10,7 @@ static nvs_handle_t h;
 static void start(const char *part)
 {
     esp_err_t e = nvs_flash_init_partition(part);
-    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {        // 分区满了或者是旧格式，清掉重来
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {        // 分区已满或格式版本不符，擦除后重新初始化
         ESP_ERROR_CHECK(nvs_flash_erase_partition(part));
         e = nvs_flash_init_partition(part);
     }
@@ -19,7 +19,7 @@ static void start(const char *part)
 
 static void text(nvs_handle_t from, const char *key, char *out, size_t size)
 {
-    nvs_get_str(from, key, out, &size);     // 没有就留着默认的
+    nvs_get_str(from, key, out, &size);     // 键不存在时保留默认值
 }
 
 void store_init(void)
@@ -47,5 +47,5 @@ bool store_load(const char *key, void *data, size_t n)
 
 void store_save(const char *key, const void *data, size_t n)
 {
-    if (nvs_set_blob(h, key, data, n) != ESP_OK || nvs_commit(h) != ESP_OK) ESP_LOGW("store", "%s 没存上", key);
+    if (nvs_set_blob(h, key, data, n) != ESP_OK || nvs_commit(h) != ESP_OK) ESP_LOGW("store", "%s 保存失败", key);
 }

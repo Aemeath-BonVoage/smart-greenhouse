@@ -1,4 +1,4 @@
-// 智慧大棚控制器：建队列，起四个任务
+// 智慧大棚控制器：创建队列并启动四个任务
 #include "esp_system.h"
 #include "app.h"
 
@@ -34,7 +34,7 @@ void app_main(void)
     boot_why = update_boot();
     if (!boot_why) boot_why = reset_why();
 
-    // 数字越大越优先。前三个在 1 号核，联网的都在 0 号核。总线最后起，这样它发出第一份读数时，别的任务都在等着了
+    // 数值越大优先级越高。总线、校准、控制任务运行于 1 号核，通信任务运行于 0 号核。总线任务最后创建，确保首份读数发出时其他任务已就绪
     xTaskCreatePinnedToCore(net_task, "net", 7168, NULL, 2, NULL, 0);
     xTaskCreatePinnedToCore(control_task, "control", 7168, NULL, 6, NULL, 1);
     xTaskCreatePinnedToCore(check_task, "check", 6144, NULL, 7, &h_check, 1);

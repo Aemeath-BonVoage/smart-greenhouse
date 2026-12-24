@@ -1,4 +1,4 @@
-// 总线任务，优先级最高：用 Modbus-RTU 读 5 个从站，再把算好的开度写回 4 个区
+// 总线任务，优先级最高：经 Modbus-RTU 读取 5 个从站，并将计算所得的开度写入 4 个分区
 #include <math.h>
 #include <stdatomic.h>
 #include "driver/uart.h"
@@ -9,15 +9,15 @@
 #include "gh_modbus.h"
 
 #define PORT UART_NUM_1
-#define TRIES 3                             // 没有回应就重发，一共发 3 次
-#define LOST 3                              // 连续 3 分钟读不到，就算断线
-#define WEATHER 5                           // 室外气象站的地址，时间也从它那里读
+#define TRIES 3                             // 单次请求的最大发送次数，无响应时重发
+#define LOST 3                              // 连续 3 分钟读取失败，判定为通信中断
+#define WEATHER 5                           // 室外气象站的从站地址，系统时间亦取自该从站
 
 static _Atomic uint32_t minute;
 
 uint32_t bus_now(void) { return atomic_load(&minute); }
 
-// 发一条请求，收回应，返回收到几个字节。异常回应只有 5 个字节，所以先收 5 个，看清楚再收后面的
+// 发送请求并接收响应，返回接收字节数。异常响应仅 5 字节，故先接收 5 字节，确认为正常响应后再接收其余部分
 static size_t ask(const uint8_t *q, size_t n, uint8_t *r, size_t want)
 {
     uart_flush_input(PORT);
@@ -52,7 +52,7 @@ static bool set(uint8_t addr, uint16_t n, const uint16_t *v)
     return false;
 }
 
-// 读一个区，读数能用才返回 true。刚开机或者刚接上时，设备开着多大不知道，也问一遍
+// 读取一个分区，读数有效时返回 true。fresh：启动后首次读取或通信恢复，此时设备开度未知，需一并读取
 static bool read_zone(reading *now, int z, int tries, bool fresh)
 {
     uint16_t v[GH_D];
@@ -61,7 +61,7 @@ static bool read_zone(reading *now, int z, int tries, bool fresh)
     const gh_reading r = {(int16_t)v[0] / 100.0f, v[1] / 100.0f, v[2] / 10.0f, v[3] / 100.0f};
     if (fresh && get(z + 1, MB_READ_HOLDING, GH_D, v, TRIES))
         for (int d = 0; d < GH_D; d++) now->u[z][d] = v[d] / 10000.0f;
-    if (!gh_sane(&r)) return false;         // 传感器坏了：读数不要，留着上一次的
+    if (!gh_sane(&r)) return false;         // 读数超出量程（传感器故障）：丢弃，保留上一次的值
     now->s.zone[z] = r;
     return true;
 }
@@ -71,7 +71,7 @@ static void write_zone(reading *now, int z, const float u[GH_D])
     uint16_t v[GH_D];
     for (int d = 0; d < GH_D; d++) v[d] = (uint16_t)lroundf(u[d] * 10000);
     if (!set(z + 1, GH_D, v)) {
-        ESP_LOGW("bus", "%d 区的开度没写进去", z + 1);
+        ESP_LOGW("bus", "%d 区开度写入失败", z + 1);
         return;
     }
     for (int d = 0; d < GH_D; d++) now->u[z][d] = v[d] / 10000.0f;
@@ -95,7 +95,7 @@ void bus_task(void *arg)
         esp_task_wdt_reset();
         const bool ok = get(WEATHER, MB_READ_INPUT, 5, v, TRIES);
         const uint32_t t = ok ? (uint32_t)v[3] << 16 | v[4] : 0;
-        if (!ok || (started && t == now.s.t)) {                     // 没接上，或者还没到新的一分钟
+        if (!ok || (started && t == now.s.t)) {                     // 通信未建立，或尚未进入新的一分钟
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
@@ -105,7 +105,7 @@ void bus_task(void *arg)
         now.s.G = v[2] / 10.0f;
         now.s.ok = now.s.heard = now.lost = 0;
         atomic_store(&minute, t);
-        for (int z = 0; z < GH_Z; z++) {                            // 已经断线的区只试一次，不耽误别的区
+        for (int z = 0; z < GH_Z; z++) {                            // 通信中断的分区仅尝试一次，避免延误其他分区
             if (read_zone(&now, z, miss[z] < LOST ? TRIES : 1, !started || miss[z])) {
                 now.s.ok |= 1u << z;
                 miss[z] = 0;
@@ -121,9 +121,9 @@ void bus_task(void *arg)
         output out;
         bool got;
         do got = xQueueReceive(q_output, &out, pdMS_TO_TICKS(1000));
-        while (got && out.t != t);                                  // 上一分钟迟到的，不要
-        if (!got) ESP_LOGW("bus", "控制一秒还没算完，设备先不动");
+        while (got && out.t != t);                                  // 丢弃上一分钟迟到的结果
+        if (!got) ESP_LOGW("bus", "控制计算超时，设备保持原开度");
         for (int z = 0; got && z < GH_Z; z++)
-            if (now.s.heard >> z & 1) write_zone(&now, z, out.u[z]);                 // 没有回应的区不写，设备保持原来的开度
+            if (now.s.heard >> z & 1) write_zone(&now, z, out.u[z]);                 // 无响应的分区不写入，设备保持原开度
     }
 }

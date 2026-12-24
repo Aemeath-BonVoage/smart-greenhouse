@@ -10,14 +10,14 @@ uint16_t mb_crc16(const uint8_t *p, size_t n)
     return c;
 }
 
-static uint8_t *put16(uint8_t *p, uint16_t v)              // 数据高字节在前
+static uint8_t *put16(uint8_t *p, uint16_t v)              // 数据字段高字节在前
 {
     *p++ = v >> 8;
     *p++ = v & 0xFF;
     return p;
 }
 
-static size_t seal(uint8_t *f, uint8_t *p)                 // 加上 CRC，低字节在前
+static size_t seal(uint8_t *f, uint8_t *p)                 // 附加 CRC，低字节在前
 {
     const uint16_t c = mb_crc16(f, p - f);
     *p++ = c & 0xFF;
@@ -47,7 +47,7 @@ size_t mb_write(uint8_t *f, uint8_t addr, uint16_t reg, uint16_t n, const uint16
 
 size_t mb_read_len(uint16_t n) { return 5 + 2 * (size_t)n; }
 
-// 地址、功能码和 CRC 先检查；从站回异常码时返回那个码
+// 依次校验帧长、CRC、地址和功能码；从站返回异常响应时，返回其异常码
 static int check(const uint8_t *f, size_t len, uint8_t addr, uint8_t fc, size_t want)
 {
     if (len < MB_ERROR_LEN) return MB_SHORT;

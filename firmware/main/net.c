@@ -1,5 +1,5 @@
-// 联网任务，优先级最低：把消息发到 MQTT，把收到的指令和小车结果转给别的任务。断了自动重连。
-// 状态和事件在黑匣子（log.c）里排着，一条一条地发，服务器确认收到了再发下一条
+// 通信任务，优先级最低：发布 MQTT 消息，并将收到的指令和小车测量结果转发给其他任务。断开后自动重连。
+// 状态和事件在离线日志（log.c）中排队，逐条发送，收到服务器确认后再发送下一条
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -14,11 +14,11 @@
 #include "freertos/semphr.h"
 #include "board.h"
 
-#define AGAIN pdMS_TO_TICKS(5000)           // 这么久没等到确认，就再发一次
+#define AGAIN pdMS_TO_TICKS(5000)           // 等待确认的时限，超时后重发
 
-static MessageBufferHandle_t box;           // 马上要发的，每条是“主题 \0 内容”
-static SemaphoreHandle_t lock;              // 核对和控制都会往 box 里放，一次只能一个
-static QueueHandle_t acks;                  // 服务器确认收到的消息编号
+static MessageBufferHandle_t box;           // 即时消息，每条格式为“主题 \0 内容”
+static SemaphoreHandle_t lock;              // 校准与控制任务均会写入 box，须互斥
+static QueueHandle_t acks;                  // 服务器已确认的消息编号
 static TaskHandle_t h_net;
 static esp_mqtt_client_handle_t client;
 static atomic_bool up, car;
@@ -38,7 +38,7 @@ void net_now(void *to, const char *topic, const char *json)
     if (!atomic_load(&up)) return;
     xSemaphoreTake(lock, portMAX_DELAY);
     const int n = snprintf(text, sizeof text, "%s%c%s", topic, 0, json);
-    if (n >= (int)sizeof text || !xMessageBufferSend(box, text, n, 0)) ESP_LOGW("net", "放不下，丢了一条 %s", topic);
+    if (n >= (int)sizeof text || !xMessageBufferSend(box, text, n, 0)) ESP_LOGW("net", "发送缓冲区已满，丢弃 %s", topic);
     xSemaphoreGive(lock);
     net_wake();
 }
@@ -56,7 +56,7 @@ static int publish(const char *topic, const char *json, bool keep)
     return esp_mqtt_client_publish(client, full, json, 0, 1, keep);
 }
 
-static void hello(void)                     // 刚连上：报到，说明自己是哪一版、为什么开机
+static void hello(void)                     // 连接建立后上报固件版本、启动原因和在线状态
 {
     char text[160];
     esp_chip_info_t chip;
@@ -78,11 +78,11 @@ static bool is(const esp_mqtt_event_t *e, const char *topic)
 static void on_data(const esp_mqtt_event_t *e)
 {
     char text[COMMAND_MAX];
-    if (e->data_len != e->total_data_len || e->data_len >= (int)sizeof text) return;        // 正常的消息没有这么长
+    if (e->data_len != e->total_data_len || e->data_len >= (int)sizeof text) return;        // 超出正常消息的长度，丢弃
     memcpy(text, e->data, e->data_len);
     text[e->data_len] = 0;
     if (is(e, "command")) {
-        xQueueSend(q_command, text, 0);     // 排满了就不要，后端等不到答复会提示
+        xQueueSend(q_command, text, 0);     // 队列已满时丢弃，后端按响应超时处理
     } else if (is(e, "car/result")) {
         gh_result r;
         if (gh_read_result(text, &r)) xQueueOverwrite(q_result, &r);
@@ -97,7 +97,7 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
     (void)arg, (void)base;
     if (id == MQTT_EVENT_CONNECTED) {
         static const char *const TOPICS[] = {"command", "car/result", "online/car"};
-        ESP_LOGI("net", "连上了");
+        ESP_LOGI("net", "已连接 MQTT 服务器");
         for (int i = 0; i < 3; i++) {
             char full[64];
             snprintf(full, sizeof full, "%s%s", root, TOPICS[i]);
@@ -124,7 +124,7 @@ void net_init(void)
     configASSERT(box && lock && acks);
 }
 
-static int sent;                            // 刚发出去那条的编号
+static int sent;                            // 最近一次发布的消息编号
 static void send_state(void *to, const char *topic, const char *json)
 {
     (void)to;
@@ -142,7 +142,7 @@ void net_task(void *arg)
 {
     static char will[64], name[32], text[512];
     static record r;
-    int waiting = 0;                        // 发出去了、还没等到确认的那一条，0 是没有
+    int waiting = 0;                        // 已发送、待确认的消息编号，0 表示无
     TickType_t since = 0;
     (void)arg;
     h_net = xTaskGetCurrentTaskHandle();

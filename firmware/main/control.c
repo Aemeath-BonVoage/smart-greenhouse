@@ -1,4 +1,4 @@
-// 控制任务：执行指令，按修正后的读数算 8 种设备的开度。算法在 gh_ctrl.c
+// 控制任务：执行指令，按校正后的读数计算 8 种设备的开度。算法见 gh_ctrl.c
 #include <string.h>
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -20,10 +20,10 @@ static void load(void)
     static gh_ctrl_saved saved;
     gh_ctrl_init(&c);
     if (store_load("control", &saved, sizeof saved) && gh_ctrl_load(&c, &saved))
-        ESP_LOGI("control", "接着用上次的设定，现在是 %.1f ℃，%.0f %%RH", (double)c.T_set, (double)c.RH_set);
+        ESP_LOGI("control", "恢复设定值：%.1f ℃，%.0f %%RH", (double)c.T_set, (double)c.RH_set);
 }
 
-static void obey(void)                      // 把排着的指令都执行掉
+static void obey(void)                      // 执行队列中的全部指令
 {
     char text[COMMAND_MAX];
     gh_ask ask = {.version = esp_app_get_description()->version};
@@ -41,7 +41,7 @@ static void obey(void)                      // 把排着的指令都执行掉
 #ifdef HANG_AT
 static void nothing(void *arg) { (void)arg; }
 
-static void hang(void)                      // 再开一个每毫秒响一次的定时器，重启那一刻一定有中断挂着，见 board.c 的 quiet_lines
+static void hang(void)                      // 另启动周期 1 ms 的定时器，使复位时刻必有中断挂起，见 board.c 的 quiet_lines
 {
     esp_timer_handle_t h;
     const esp_timer_create_args_t a = {.callback = nothing};
@@ -62,7 +62,7 @@ void control_task(void *arg)
         reading r;
         esp_task_wdt_reset();
         const bool fresh = xQueueReceive(q_control, &r, pdMS_TO_TICKS(100));
-        obey();                             // 仿真暂停的时候也能答复
+        obey();                             // 仿真暂停时仍可响应指令
         if (closing(CONTROL_SAVED)) {
             save();
             xEventGroupSetBits(g_close, CONTROL_SAVED);
@@ -71,9 +71,9 @@ void control_task(void *arg)
         if (!told) gh_tell_boot(net_keep, NULL, r.s.t, boot_why);
         told = true;
 
-        // 等核对算完这一分钟。最多等 200 ms，等不到就用上一次的读偏，控制不停
+        // 等待校准任务完成本分钟的计算，最长 200 ms；超时则沿用上一次的偏差估计，控制不中断
         while (f.t != r.s.t && xQueueReceive(q_fix, &f, pdMS_TO_TICKS(200))) {}
-        memcpy(c.u, r.u, sizeof c.u);       // 以设备真正的开度为准
+        memcpy(c.u, r.u, sizeof c.u);       // 以设备的实际开度为准
         gh_ctrl_step(&c, &r.s, &f);
         output out = {.t = r.s.t};
         memcpy(out.u, c.u, sizeof out.u);
@@ -87,7 +87,7 @@ void control_task(void *arg)
             ESP_LOGI("control", "%02lu:00，湿度 %.1f %.1f %.1f %.1f %%RH", (unsigned long)(r.s.t % GH_DAY / 60),
                      (double)(r.s.zone[0].RH - f.b[0]), (double)(r.s.zone[1].RH - f.b[1]), (double)(r.s.zone[2].RH - f.b[2]), (double)(r.s.zone[3].RH - f.b[3]));
         }
-#ifdef HANG_AT                              // 测试看门狗用，平时不编进去：每隔这么多分钟卡死一次
+#ifdef HANG_AT                              // 仅用于看门狗测试，正式固件不编译此段
         if (r.s.t % HANG_AT == HANG_AT - 1) hang();
 #endif
     }

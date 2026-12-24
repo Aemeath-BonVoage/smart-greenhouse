@@ -1,9 +1,9 @@
-// 几个任务之间的接口。任务之间只用队列传数据，不共用变量，所以不用加锁
+// 任务间接口。任务之间仅通过队列传递数据，不共享变量，无需加锁
 //
-//     总线 ──读数──→ 核对 ──读偏──→ 控制 ──开度──→ 总线
+//     总线 ──读数──→ 校准 ──偏差──→ 控制 ──开度──→ 总线
 //       └────────读数────────────→ 控制
-//     核对、控制 ──状态、事件──→ 黑匣子（Flash）──→ 联网
-//     联网 ──指令──→ 控制        联网 ──小车的结果──→ 核对
+//     校准、控制 ──状态、事件──→ 离线日志（Flash）──→ 通信
+//     通信 ──指令──→ 控制        通信 ──小车测量结果──→ 校准
 #pragma once
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -14,8 +14,8 @@
 
 typedef struct {
     gh_sample s;
-    float u[GH_Z][GH_D];                    // 设备现在真正的开度
-    uint32_t lost;                          // 按位：连续 3 次读不到的区
+    float u[GH_Z][GH_D];                    // 设备当前的实际开度
+    uint32_t lost;                          // 按位：连续 3 次读取失败的分区
 } reading;
 
 typedef struct {
@@ -23,18 +23,18 @@ typedef struct {
     float u[GH_Z][GH_D];
 } output;
 
-#define COMMAND_MAX 384                     // 一条指令最多多少字节
+#define COMMAND_MAX 384                     // 单条指令的最大长度，字节
 
-// 前五个都只留最新的一份，后来的盖掉前面的
-extern QueueHandle_t q_check, q_control;    // reading    总线 → 核对、控制
-extern QueueHandle_t q_fix;                 // gh_fix     核对 → 控制
+// 前五个队列长度为 1，新数据覆盖旧数据
+extern QueueHandle_t q_check, q_control;    // reading    总线 → 校准、控制
+extern QueueHandle_t q_fix;                 // gh_fix     校准 → 控制
 extern QueueHandle_t q_output;              // output     控制 → 总线
-extern QueueHandle_t q_result;              // gh_result  联网 → 核对
-extern QueueHandle_t q_command;             // 字符串     联网 → 控制，最多排 8 条
-extern TaskHandle_t h_check;                // 控制用任务通知告诉核对：有人要求去看哪几个区（按位）
-extern const char *boot_why;                // 这次为什么开机：power、watchdog、update、rollback、software
+extern QueueHandle_t q_result;              // gh_result  通信 → 校准
+extern QueueHandle_t q_command;             // 字符串     通信 → 控制，最多缓存 8 条
+extern TaskHandle_t h_check;                // 控制任务以任务通知转交校准任务：用户请求校准的分区（按位）
+extern const char *boot_why;                // 本次启动的原因：power、watchdog、update、rollback、software
 
-// 要重启时先立 CLOSING，核对和控制看到了就把手上的存好，再立自己的那一位
+// 重启前先置位 CLOSING；校准与控制任务检测到后保存状态，再置位各自的完成标志
 extern EventGroupHandle_t g_close;
 #define CLOSING 1
 #define CHECK_SAVED 2
@@ -46,28 +46,28 @@ void check_task(void *arg);
 void control_task(void *arg);
 void net_task(void *arg);
 
-uint32_t bus_now(void);                     // 现在是哪一分钟。时间是从气象站读来的，还没读到时是 0
+uint32_t bus_now(void);                     // 当前时间，分钟。取自气象站，首次读取成功前为 0
 
 // ---- net.c ----
 void net_init(void);
-void net_keep(void *to, const char *topic, const char *json);      // 事件：先存进 Flash 再发，不会丢
-void net_now(void *to, const char *topic, const char *json);       // 答复、派车：马上发，没连上就算了，过时了也没用
-void net_wake(void);                        // 有新的要发
-bool net_car(void);                         // 小车在线
+void net_keep(void *to, const char *topic, const char *json);      // 事件：先写入 Flash 再发送，不丢失
+void net_now(void *to, const char *topic, const char *json);       // 指令响应、派车：立即发送；此类消息过期无效，离线时直接丢弃
+void net_wake(void);                        // 通知通信任务有新数据待发送
+bool net_car(void);                         // 巡检小车是否在线
 
-// ---- log.c：黑匣子 ----
+// ---- log.c：离线日志 ----
 enum { LOG_MINUTE = 1, LOG_EVENT = 2 };
 typedef struct {
-    uint32_t seq, kind, crc;                // 编号从 1 往上加；crc 管 seq、kind 和 data
-    uint8_t data[496];                      // LOG_MINUTE 是 gh_minute，LOG_EVENT 是 JSON
-    uint32_t sent;                          // 刚擦完是全 1，发成功以后写成 0
+    uint32_t seq, kind, crc;                // seq 从 1 递增；crc 覆盖 seq、kind 和 data
+    uint8_t data[496];                      // LOG_MINUTE 时为 gh_minute，LOG_EVENT 时为 JSON
+    uint32_t sent;                          // 擦除后为全 1，发送成功后写为 0
 } record;
 void log_init(void);
 void log_put(uint32_t kind, const void *data, size_t n);
-bool log_next(record *r, bool *live);       // 下一条还没发成的。live：就是现在的情况，不是补发
+bool log_next(record *r, bool *live);       // 取下一条待发送的记录。live：该记录为实时状态，而非续传
 void log_done(const record *r);
 
-// ---- store.c：掉电保存，和出厂时写好的配置 ----
+// ---- store.c：掉电保存与出厂配置 ----
 typedef struct {
     char id[17], host[64], user[33], password[65];
     uint16_t port;
@@ -78,7 +78,7 @@ bool store_load(const char *key, void *data, size_t n);
 void store_save(const char *key, const void *data, size_t n);
 
 // ---- update.c：远程升级 ----
-const char *update_boot(void);              // 开机时调用。这次开机和升级有关就返回 update 或 rollback，否则是 NULL
-void update_watch(bool up);                 // 联网任务一直调用：升级后头几分钟看新程序行不行，不行就退回去
+const char *update_boot(void);              // 启动时调用。本次启动与升级有关时返回 update 或 rollback，否则返回 NULL
+void update_watch(bool up);                 // 由通信任务周期调用：监视新固件的试运行，异常时回滚
 void update_start(const gh_ask *a);
 bool update_busy(void);

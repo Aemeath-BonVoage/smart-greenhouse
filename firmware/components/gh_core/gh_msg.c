@@ -7,7 +7,7 @@
 
 static const char *const DEVICE[GH_D] = {"heat", "fan", "window", "co2", "shade", "mist", "lamp", "drip"};
 
-// ---- 拼 ----
+// ---- 生成 JSON ----
 typedef struct {
     char text[1700];
     size_t n;
@@ -101,19 +101,19 @@ void gh_tell_update(gh_send send, void *to, uint32_t t, const char *version, con
         tell(send, to, "event", "{\"t\":%lu,\"type\":\"update\",\"ok\":true,\"version\":\"%s\"}", (unsigned long)t, version);
 }
 
-// ---- 读。只认一层的对象：{"键": 数、字符串或 null, …}，里面套的都跳过 ----
+// ---- 解析 JSON。仅支持单层对象 {"键": 数值、字符串或 null, …}，嵌套内容一律跳过 ----
 static const char *blank(const char *s)
 {
     while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
     return s;
 }
 
-// 找最外层的 key，返回值开始的地方，没有就返回 NULL
+// 在最外层查找 key，返回其值的起始位置，不存在时返回 NULL
 static const char *find(const char *s, const char *key)
 {
     const size_t n = strlen(key);
     int depth = 0;
-    bool name = false;                      // 接下来该出现键了
+    bool name = false;                      // 下一个字符串为键名
     for (s = blank(s); *s; s++) {
         if (*s == '"') {
             const char *a = ++s;
@@ -162,7 +162,7 @@ static bool same(const char *json, const char *key, const char *word)
     return s && *s == '"' && !strncmp(s + 1, word, n) && s[n + 1] == '"';
 }
 
-// 只许字母、数字、点和横线，太长也不要：文件名和版本号用不着别的
+// 读取文件名或版本号：仅允许字母、数字、点和连字符，超出长度时拒绝
 static bool word(const char *json, const char *key, char *out, size_t size)
 {
     const char *s = find(json, key);
@@ -175,7 +175,7 @@ static bool word(const char *json, const char *key, char *out, size_t size)
     return true;
 }
 
-// [[从第几分钟起, 温度, 湿度], …]，返回一共几段，看不懂返回 0
+// 解析设定计划 [[起始分钟, 温度, 湿度], …]，返回时段数，格式错误时返回 0
 static uint32_t slots(const char *s, gh_slot *p)
 {
     for (uint32_t n = 0; s && n < GH_PLAN; n++) {
@@ -210,7 +210,7 @@ bool gh_read_result(const char *json, gh_result *r)
     return true;
 }
 
-// 执行一条指令，成功返回 NULL，否则返回为什么不行
+// 执行一条指令，成功时返回 NULL，否则返回失败原因
 static const char *execute(const char *json, gh_ctrl *c, gh_ask *ask)
 {
     float x = -1;
@@ -219,7 +219,7 @@ static const char *execute(const char *json, gh_ctrl *c, gh_ask *ask)
     if (same(json, "type", "plan")) {
         gh_slot plan[GH_PLAN] = {{0}};
         const uint32_t n = slots(find(json, "plan"), plan);
-        const char *why = n ? gh_plan_wrong(plan, n) : "看不懂这份计划";
+        const char *why = n ? gh_plan_wrong(plan, n) : "设定计划格式错误";
         if (why) return why;
         memcpy(c->plan, plan, sizeof plan);
         c->slots = n;
@@ -233,39 +233,39 @@ static const char *execute(const char *json, gh_ctrl *c, gh_ask *ask)
         return NULL;
     }
     if (same(json, "type", "car")) {
-        if (!in) return "没有这个区";
+        if (!in) return "区号无效";
         ask->zones |= 1u << (zone - 1);
         return NULL;
     }
     if (same(json, "type", "device")) {
         const char *value = find(json, "value"), *time = find(json, "minutes");
         int d = 0;
-        if (!in) return "没有这个区";
+        if (!in) return "区号无效";
         while (d < GH_D && !same(json, "device", DEVICE[d])) d++;
-        if (d == GH_D) return "没有这种设备";
-        if (!value || (strncmp(value, "null", 4) && (!number(json, "value", &x) || x < 0 || x > 1))) return "开度只能是 0～1";
-        if (time && strncmp(time, "null", 4) && (!whole(json, "minutes", &minutes) || minutes < 1 || minutes > GH_DAY)) return "时长只能是 1～1440 分钟";
-        c->manual[zone - 1][d] = x;         // null 时 x 还是 -1，就是交还自动
+        if (d == GH_D) return "设备无效";
+        if (!value || (strncmp(value, "null", 4) && (!number(json, "value", &x) || x < 0 || x > 1))) return "开度须在 0～1 之间";
+        if (time && strncmp(time, "null", 4) && (!whole(json, "minutes", &minutes) || minutes < 1 || minutes > GH_DAY)) return "时长须在 1～1440 分钟之间";
+        c->manual[zone - 1][d] = x;         // value 为 null 时 x 保持 -1，即恢复自动控制
         c->until[zone - 1][d] = x >= 0 && minutes ? c->t + minutes : 0;
         return NULL;
     }
     if (same(json, "type", "update")) {
         gh_ask a = *ask;
-        if (ask->busy || ask->update) return "正在升级，请等一会儿";
+        if (ask->busy || ask->update) return "正在升级，请稍后重试";
         if (!whole(json, "port", &a.port) || a.port < 1 || a.port > 65535 || !word(json, "file", a.file, sizeof a.file) || !word(json, "version", a.to, sizeof a.to))
-            return "看不懂这条指令";
-        if (!strcmp(a.to, ask->version)) return "已经是这个版本了";
+            return "指令格式错误";
+        if (!strcmp(a.to, ask->version)) return "当前已是该版本";
         a.update = true;
         *ask = a;
         return NULL;
     }
-    return "看不懂这条指令";
+    return "指令格式错误";
 }
 
 void gh_do_command(gh_send send, void *to, const char *json, gh_ctrl *c, gh_ask *ask)
 {
     uint32_t id = 0;
-    if (!whole(json, "id", &id)) return;    // 没有编号，答复了也对不上
+    if (!whole(json, "id", &id)) return;    // 缺少编号时响应无法与指令对应，直接忽略
     const char *why = execute(json, c, ask);
     if (why)
         tell(send, to, "event", "{\"t\":%lu,\"type\":\"reply\",\"id\":%lu,\"ok\":false,\"why\":\"%s\"}", (unsigned long)c->t, (unsigned long)id, why);

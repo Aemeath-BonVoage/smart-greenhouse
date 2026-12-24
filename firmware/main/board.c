@@ -1,4 +1,4 @@
-// 板子不一样的地方。现在是乐鑫的 QEMU 仿真器
+// 板级相关代码，当前适配乐鑫的 QEMU 仿真器
 #include "esp_eth.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -9,10 +9,10 @@
 #include "soc/timer_group_reg.h"
 #include "board.h"
 
-// 只有 QEMU 才要这一段。真芯片重启时会把中断一起复位，QEMU 不会：重启那一刻要是正好有个中断挂着，它对应的 CPU 中断线就一直是响着的，
-// 中断矩阵清空了也没用。开机时谁先用到这根线，谁就在处理函数还没装上时被打断，芯片反复崩溃，再也起不来。
-// 所以赶在系统用第一根线（定时器，优先级 100）之前，把定时器的中断依次接到每根线上，每次都让它变成“没有中断”，线就放下来了。
-// 换成真芯片后可以整段删掉，留着也没有影响
+// 仅 QEMU 需要。实物芯片复位时同时清除中断状态，QEMU 则不会：复位时刻若有中断挂起，对应的 CPU 中断输入将一直处于有效电平，
+// 清空中断矩阵也无法撤销。启动过程中首个使用该中断输入的模块会在处理函数注册之前被中断，导致芯片反复崩溃、无法启动。
+// 因此在系统启用首个中断输入（定时器，初始化优先级 100）之前，将定时器中断依次映射到每个中断输入并清除，使其恢复无效电平。
+// 移植到实物硬件后可以删除，保留也不影响运行
 ESP_SYSTEM_INIT_FN(quiet_lines, SECONDARY, BIT(0), 99)
 {
     REG_CLR_BIT(TIMG_INT_ENA_TIMERS_REG(0), TIMG_LACT_INT_ENA);
@@ -26,7 +26,7 @@ ESP_SYSTEM_INIT_FN(quiet_lines, SECONDARY, BIT(0), 99)
     return ESP_OK;
 }
 
-void board_net_start(void)                  // QEMU 的虚拟网口
+void board_net_start(void)                  // QEMU 虚拟网口
 {
     const esp_netif_config_t netif_config = ESP_NETIF_DEFAULT_ETH();
     const eth_mac_config_t mac_config = ETH_MAC_DEFAULT_CONFIG();

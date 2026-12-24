@@ -1,12 +1,12 @@
-"""编译 ESP32 程序，并在乐鑫的 QEMU 里运行，不需要实物板。工具装在哪里，写在上一级目录的 local.json 里。
+"""编译 ESP32 固件，并在乐鑫的 QEMU 中运行，无需实物开发板。工具路径由根目录的 local.json 配置。
 
-python firmware/esp.py build         编译
-python firmware/esp.py run           运行，日志打在屏幕上，Ctrl+C 停。再运行就相当于断电重启，保存过的数据还在
-python firmware/esp.py run --erase   运行之前把保存过的数据清掉
-python firmware/esp.py run --id 2 --serial 5021     再开一台，管 2 号棚
-python firmware/esp.py renumber 1.1.0 新程序.bin    编译好的程序另存一份，只改版本号，用来演示远程升级
+python firmware/esp.py build         编译固件
+python firmware/esp.py run           运行固件，日志输出到终端，按 Ctrl+C 停止。再次运行等效于掉电重启，已保存的数据保留
+python firmware/esp.py run --erase   清除已保存的数据后运行
+python firmware/esp.py run --id 2 --serial 5021     另启动一台 ESP32，控制 2 号棚
+python firmware/esp.py renumber 1.1.0 新固件.bin    将已编译的固件另存一份并修改版本号，用于演示远程升级
 
-ESP-IDF 的路径里不能有中文，所以先把源码复制到 local.json 的 work 目录，在那里编译。
+ESP-IDF 不支持含中文的路径，因此先将源码复制到 local.json 中 work 指定的目录，再进行编译。
 """
 import argparse
 import hashlib
@@ -26,10 +26,10 @@ IDF, TOOLS, WORK = (Path(SET[k]) for k in ('idf', 'idf_tools', 'work'))
 
 
 def only(pattern, at=TOOLS):
-    """工具目录里带着版本号，所以按样子找，装了几个版本就用最新的"""
+    """按通配模式查找工具（目录名含版本号），存在多个版本时取最新"""
     found = sorted(at.glob(pattern))
     if not found:
-        sys.exit(f'没有找到 {at / pattern}，请看 firmware/README.md 里怎么装工具')
+        sys.exit(f'未找到 {at / pattern}，工具安装方法见 firmware/README.md')
     return found[-1]
 
 
@@ -37,7 +37,7 @@ def env():
     path = [only('tools/cmake/*/bin'), only('tools/ninja/*'), only('tools/xtensa-esp-elf/*/xtensa-esp-elf/bin')]
     e = dict(os.environ, IDF_PATH=str(IDF), IDF_TOOLS_PATH=str(TOOLS), IDF_PYTHON_ENV_PATH=str(only('python_env/*')), PYTHONUTF8='1',
              ESP_ROM_ELF_DIR=str(only('tools/esp-rom-elfs/*')) + os.sep, PATH=os.pathsep.join([*map(str, path), os.environ['PATH']]))
-    e.pop('MSYSTEM', None)                                               # ESP-IDF 不让在 Git Bash 里跑，去掉这个标记就行
+    e.pop('MSYSTEM', None)                                               # ESP-IDF 检测到该变量时拒绝在 Git Bash 中运行
     return e
 
 
@@ -46,7 +46,7 @@ def python(*args, **kw):
 
 
 def build(work=WORK, hang=0):
-    """在 work 里编译。hang：测试看门狗用，每隔这么多仿真分钟故意卡死一次，0 是不卡"""
+    """在 work 目录中编译。hang：仅用于看门狗测试，控制任务每隔 hang 个仿真分钟进入一次死循环，0 表示禁用"""
     source, config = work / 'firmware', work / 'sdkconfig'
     work.mkdir(parents=True, exist_ok=True)
     new = {p.relative_to(HERE) for p in HERE.rglob('*') if p.is_file()
@@ -54,32 +54,32 @@ def build(work=WORK, hang=0):
     for p in source.rglob('*') if source.exists() else ():
         if p.is_file() and p.relative_to(source) not in new:
             p.unlink()
-    for p in new:                                                        # 只复制变了的，这样第二次编译很快
+    for p in new:                                                        # 仅复制有改动的文件，以支持增量编译
         a, b = HERE / p, source / p
         if not b.exists() or a.read_bytes() != b.read_bytes():
             b.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(a, b)
     if config.exists() and config.stat().st_mtime < (source / 'sdkconfig.defaults').stat().st_mtime:
-        config.unlink()                                                  # 默认配置改了，重新生成
+        config.unlink()                                                  # 默认配置已修改，重新生成
     python(IDF / 'tools/idf.py', '-C', source, '-B', work / 'build', f'-DSDKCONFIG={config}', f'-DHANG_AT={hang}', 'build')
-    print(f'编译好了：{work / "build/greenhouse.bin"}')
+    print(f'编译完成：{work / "build/greenhouse.bin"}')
 
 
 def renumber(b, version):
-    """把编译好的程序改成另一个版本号，校验和跟着改，这样不用再编译一遍"""
+    """修改已编译固件的版本号并更新校验和，无需重新编译"""
     new = b[:0x30] + version.encode().ljust(32, b'\0') + b[0x50:-33]
     new += bytes([b[-33] ^ reduce(xor, b[0x30:0x50] + new[0x30:0x50])])
     return new + hashlib.sha256(new).digest()
 
 
 def table():
-    """分区表：{名字: (位置, 大小)}"""
+    """返回分区表：{名称: (偏移, 大小)}"""
     rows = [r.split(',') for r in (HERE / 'partitions.csv').read_text(encoding='utf-8').splitlines() if r and r[0] != '#']
     return {r[0].strip(): (int(r[3], 16), int(r[4], 16)) for r in rows}
 
 
 def nvs(space, values, size):
-    """做一块写好数据的 NVS 分区。值可以是字符串、整数或者一段字节"""
+    """生成写入指定数据的 NVS 分区镜像。值可为字符串、整数或字节串"""
     with tempfile.TemporaryDirectory() as tmp:
         rows = ['key,type,encoding,value', f'{space},namespace,,']
         for k, v in values.items():
@@ -94,9 +94,10 @@ def nvs(space, values, size):
 
 
 def flash(parts, home, conf, erase, learned):
-    """准备好一台 ESP32 的 Flash，返回文件。程序没变就原样用上次的，相当于断电再上电；程序变了，相当于用 USB 线重新烧，保存过的设定和黑匣子都还在。
+    """准备一台 ESP32 的 Flash 镜像，返回文件路径。
 
-    conf 是出厂时写好的配置；learned 是一开始就放进去的设定和读偏，演示时不用从头学
+    固件未变时沿用上次的镜像，等效于掉电重启；固件有变化时等效于经 USB 重新烧录，已保存的设定值和离线日志保留。
+    conf 为出厂配置；learned 为预先写入的设定值和偏差估计，使演示无需从初始状态开始估计
     """
     at, path, note = table(), home / f'{conf["id"]}.flash', home / f'{conf["id"]}.json'
     app = hashlib.sha256((parts / 'greenhouse.bin').read_bytes()).hexdigest()
@@ -123,11 +124,12 @@ def flash(parts, home, conf, erase, learned):
 
 
 def command(id='1', serial=5020, mqtt=1883, erase=False, learned=None, log='stdio', work=WORK, home=WORK):
-    """返回启动 QEMU 的命令。串口 0 打日志；串口 1 接到本机的一个 TCP 端口，大棚仿真连上去。
-    程序用 work 里编译好的，这台 ESP32 的 Flash 放在 home 里"""
-    path = flash(work / 'build', home, dict(id=id, host='10.0.2.2', port=mqtt), erase, learned)
+    """返回启动 QEMU 的命令。串口 0 输出日志；串口 1 映射到本机的一个 TCP 端口，由大棚仿真程序连接。
+    固件取自 work 目录的编译结果，Flash 镜像存放于 home 目录。MQTT 的用户名和密码取自环境变量，与后端相同"""
+    login = {k: os.environ[f'GH_MQTT_{k.upper()}'] for k in ('user', 'password') if os.getenv(f'GH_MQTT_{k.upper()}')}
+    path = flash(work / 'build', home, dict(id=id, host='10.0.2.2', port=mqtt) | login, erase, learned)
     chip, efuse = bytearray(124), home / f'{id}.efuse'
-    chip[13], chip[22] = 0x80, 0x10                                      # 芯片版本 3.0，和 ESP-IDF 自己启动 QEMU 时一样
+    chip[13], chip[22] = 0x80, 0x10                                      # 芯片版本 3.0，与 ESP-IDF 启动 QEMU 时的设置一致
     efuse.write_bytes(chip)
     return [str(only('tools/qemu-xtensa/*/qemu/bin/qemu-system-xtensa.exe')), '-M', 'esp32', '-m', '4M', '-nographic', '-monitor', 'none',
             '-drive', f'file={path.as_posix()},if=mtd,format=raw',
@@ -138,10 +140,10 @@ def command(id='1', serial=5020, mqtt=1883, erase=False, learned=None, log='stdi
 if __name__ == '__main__':
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument('what', choices=['build', 'run', 'renumber'])
-    a.add_argument('rest', nargs='*', help='renumber 用：版本号，存成哪个文件')
-    a.add_argument('--erase', action='store_true', help='清掉保存过的数据')
+    a.add_argument('rest', nargs='*', help='renumber 的参数：版本号、输出文件')
+    a.add_argument('--erase', action='store_true', help='清除已保存的数据')
     a.add_argument('--id', default='1', help='棚号')
-    a.add_argument('--serial', type=int, default=5020, help='串口接到本机的哪个 TCP 端口')
+    a.add_argument('--serial', type=int, default=5020, help='串口 1 映射到的本机 TCP 端口')
     a = a.parse_args()
     if a.what == 'build':
         build()

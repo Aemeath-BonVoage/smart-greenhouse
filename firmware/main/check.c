@@ -1,4 +1,4 @@
-// 核对任务：比较模型和读数，报警，用小车的结果修正读偏，派车。算法在 gh_check.c
+// 校准任务：比较模型与读数、报警、根据小车测量结果更新偏差估计、派车。算法见 gh_check.c
 #include "esp_log.h"
 #include "esp_task_wdt.h"
 #include "app.h"
@@ -18,7 +18,7 @@ void check_task(void *arg)
     uint32_t was = 0;
     gh_check_init(&k);
     if (store_load("check", &saved, sizeof saved) && gh_check_load(&k, &saved))
-        ESP_LOGI("check", "接着用上次的读偏：%.1f %.1f %.1f %.1f %%RH", (double)k.b[0], (double)k.b[1], (double)k.b[2], (double)k.b[3]);
+        ESP_LOGI("check", "恢复偏差估计：%.1f %.1f %.1f %.1f %%RH", (double)k.b[0], (double)k.b[1], (double)k.b[2], (double)k.b[3]);
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
     for (;;) {
         reading r;
