@@ -1,6 +1,6 @@
-# 各部分之间怎么通信
+# 通信协议
 
-整套系统有五个程序，彼此只通过下面的接口打交道，换掉任何一个都不影响其他的。
+系统由 5 个程序组成，相互之间仅通过本文规定的接口通信，任一程序均可独立替换。
 
 ```mermaid
 flowchart LR
@@ -8,25 +8,25 @@ flowchart LR
   E <-- MQTT --> B((Mosquitto))
   C[小车仿真<br>greenhouse/plant.py] <-- MQTT --> B
   B <--> S[后端<br>server/]
-  S <-- HTTP / WebSocket --> W[网页<br>web/]
+  S <-- HTTP / WebSocket --> W[客户端<br>web/]
 ```
 
-## 约定
+## 1 通用约定
 
-- **时间 `t`**：从 1970 年 1 月 1 日 0 点起的分钟数，按大棚当地时间，整数。`t % 1440` 是当天第几分钟，`t / 1440` 取整是第几天，都能直接换成日期。仿真从“今天”开始走，快慢可以调，所以它走在真实时间前面。
-- **时间往回跳**：真的大棚不会。仿真重新开始时会，后端看到 `online/sim` 是 1、`state` 的时间又往回跳了 60 分钟以上，就把这个棚在新时间之后的旧数据删掉。不是仿真的棚永远不自动删数据。
-- **棚号**：1～16 个小写字母、数字或 `-`，写在控制器里。演示时是 `1`。
-- **区号**：对外一律 1～4，1 区靠门。
-- **设备顺序**：`heat` 加热、`fan` 风机、`window` 侧窗、`co2` 补 CO₂、`shade` 遮阳、`mist` 喷雾、`lamp` 补光、`drip` 滴灌。凡是 8 个数的数组都按这个顺序，开度 0～1。
-- **读数和真值分开**：控制器、后端和网页只看得到读数。真值只有大棚仿真知道，单独走 `truth`，只给演示台画对比图。
+- **时间 `t`**：自 1970 年 1 月 1 日 00:00 起的分钟数，采用大棚当地时间，整数。`t % 1440` 为当日第几分钟，`t / 1440` 取整为日序号。仿真从当天开始，速度可调，因此仿真时间可能超前于实际时间。
+- **时间回退**：实际大棚的时间不会回退，仅在仿真重新启动时出现。后端收到的 `online/sim` 为 1，且 `state` 的时间回退超过 60 min 时，删除该大棚在新时间之后的历史数据。非仿真大棚的数据不会因此删除。
+- **棚号**：1～16 个小写字母、数字或 `-`，保存在控制器中，演示时为 `1`。
+- **区号**：对外接口统一为 1～4，1 区靠近大门。
+- **设备顺序**：`heat` 加热、`fan` 风机、`window` 侧窗、`co2` CO₂ 补给、`shade` 遮阳、`mist` 喷雾、`lamp` 补光、`drip` 滴灌。包含 8 个元素的数组均采用该顺序，开度为 0～1。
+- **读数与真值**：控制器、后端和客户端仅使用传感器读数。真值仅由仿真程序提供，通过独立主题 `truth` 发布，用于仿真控制台的对比曲线。
 
-## Modbus-RTU：控制器 ↔ 大棚
+## 2 Modbus-RTU：控制器与现场设备
 
-ESP32 的串口 1，115200 波特，8 个数据位、无校验、1 个停止位。仿真时 QEMU 把这个串口接到本机 TCP 5020 端口，大棚仿真连上去，扮演全部从站。帧格式和 CRC16 与真实 RS485 总线一样。
+使用 ESP32 串口 1，波特率 115200，8 个数据位，无校验，1 个停止位。仿真时，QEMU 将该串口映射到本机 TCP 端口 5020，由大棚仿真程序连接并模拟全部从站，帧格式和 CRC-16 校验与 RS485 总线一致。
 
-ESP32 是主站。每个仿真分钟读一遍 5 个从站，算完再把 4 个区的开度写回去。一次请求等 200 ms，没有回应就重发，最多 2 次。
+ESP32 为主站，每个仿真分钟读取 5 个从站，计算后写入 4 个分区的设备开度。单次请求超时 200 ms，最多重发 2 次。
 
-**从站 1～4：四个区**
+**从站 1～4：分区**
 
 | 功能码 | 寄存器 | 内容 | 单位 | 类型 |
 |---|---|---|---|---|
@@ -42,32 +42,34 @@ ESP32 是主站。每个仿真分钟读一遍 5 个从站，算完再把 4 个�
 |---|---|---|---|---|
 | 04 读 | 0 | 温度 | 0.01 ℃ | 有符号 |
 | 04 读 | 1 | 湿度 | 0.01 %RH | 无符号 |
-| 04 读 | 2 | 日照 | 0.1 W/m² | 无符号 |
+| 04 读 | 2 | 太阳辐射 | 0.1 W/m² | 无符号 |
 | 04 读 | 3、4 | 时间 `t` | 分钟 | 32 位无符号，高字在前 |
 
-地址或数值不对时，从站回标准的异常码：01 功能码不支持，02 寄存器地址不对，03 数值超出范围。
+地址或数值无效时，从站返回标准异常码：01 不支持的功能码，02 无效的寄存器地址，03 数值超出范围。
 
-## MQTT：控制器、小车、后端
+## 3 MQTT：控制器、小车与后端
 
-主题都是 `greenhouse/棚号/…`，下面只写后面的部分。内容都是 JSON，QoS 1。
+主题格式为 `greenhouse/棚号/…`，下文仅列出其后的部分。消息内容为 JSON，除注明外 QoS 为 1。
 
-| 主题 | 谁发 → 谁收 | 什么时候发 |
+| 主题 | 方向 | 发送时机 |
 |---|---|---|
 | `state` | ESP32 → 后端 | 每分钟一条 |
-| `past` | ESP32 → 后端 | 当时没发成的 `state`，接上以后补发，内容一样，只存起来，不当作现在的情况 |
-| `event` | ESP32 → 后端 | 有事才发，断网时先存着，接上以后补发 |
-| `info` | ESP32 → 后端 | 连上时一条，保留消息 |
-| `command` | 后端 → ESP32 | 有人操作时 |
+| `past` | ESP32 → 后端 | 续传未能及时发送的 `state`，格式相同，仅存储，不作为当前状态 |
+| `event` | ESP32 → 后端 | 事件发生时，断网期间保存并在恢复后续传 |
+| `info` | ESP32 → 后端 | 连接时一条，保留消息 |
+| `command` | 后端 → ESP32 | 用户下发指令时 |
 | `car/goal` | ESP32 → 小车 | 派车时 |
-| `car/result` | 小车 → ESP32 | 测完一次 |
+| `car/result` | 小车 → ESP32 | 完成一次测量后 |
 | `car/state` | 小车 → 后端 | 每秒约 5 条，QoS 0 |
-| `truth` | 大棚仿真 → 后端 | 每分钟一条，只有仿真才有 |
-| `sim` | 后端 → 大棚仿真 | 演示台用：调快慢，模拟开门、洒水、读偏、断线 |
-| `online/esp32`、`online/car`、`online/sim` | 各自 → 后端 | 上线发 `1`，掉线由服务器代发 `0`，保留消息。ESP32 也看 `online/car`，小车不在线就不派 |
+| `truth` | 大棚仿真 → 后端 | 每分钟一条，仅仿真时提供 |
+| `sim` | 后端 → 大棚仿真 | 仿真控制台调节速度或触发扰动时 |
+| `online/esp32`、`online/car`、`online/sim` | 各程序 → 后端 | 上线时发送 `1`，掉线时由服务器代发 `0`（遗嘱消息），保留消息。ESP32 同时订阅 `online/car`，小车离线时不派车。`online/sim` 另有取值 `2`，见下文 |
 
-`state`、`past` 和 `event`，ESP32 都是先写进自己的 Flash，再发出去，服务器确认收到了才算完，所以断网、断电都不丢。代价是偶尔会重复：同一个棚同一分钟的 `state` 只留一份，时间和内容都一样的 `event` 只留一条。
+ESP32 将 `state`、`past` 和 `event` 先写入 Flash 再发送，收到服务器确认后标记完成，断网和掉电均不丢失数据。该机制可能产生重复消息：同一大棚同一分钟的 `state` 仅保留一条，时间与内容均相同的 `event` 仅保留一条。
 
-**`state`**
+**`online/sim` 为 `2`** 表示仿真程序正在回放历史数据，用于演示启动阶段。此时正常判断并记录报警，但不推送到群机器人；控制器尚未上线，不判为离线。回放结束后改为 `1`。
+
+### 3.1 `state`
 
 ```json
 {"t": 29970725, "set": {"T": 16.1, "RH": 84.0}, "plan": [[0, 16.1, 84]], "out": {"T": 3.2, "RH": 78.0, "G": 120},
@@ -76,40 +78,44 @@ ESP32 是主站。每个仿真分钟读一遍 5 个从站，算完再把 4 个�
             "u": [0.42, 0.10, 0, 0.2, 0, 0, 1, 0], "manual": 2, "left": [0, 30, 0, 0, 0, 0, 0, 0]}]}
 ```
 
-- `plan` 是设定计划，1～6 段，每段是 `[从当天第几分钟起, 温度, 湿度]`，按时间排好；第一段之前，用最后一段的。`set` 是这会儿生效的那一段。
-- `zones` 有 4 项。`RH`、`CO2` 是传感器读数，`RHfix`、`CO2fix` 是修正以后的值，`sd` 是湿度读偏还有多没把握（标准差，%RH），`light` 是今天累计的光照，mol/m²。
-- `doubt` 为 1 表示读数突然变了，等小车去核实；`lost` 为 1 表示读不到这个区；`guard` 为 1 表示控制器正在强制保护。
-- `manual` 按位表示哪些设备是手动的，第 0 位是加热；`left` 是手动的还剩几分钟自动交还，0 表示自动，或者一直手动。
+- `plan`：设定计划，1～6 个时段，每个时段为 `[起始分钟, 温度, 湿度]`，按时间升序排列；首个时段之前沿用最后一个时段。`set` 为当前生效的设定值。
+- `zones`：共 4 项。`RH`、`CO2` 为传感器读数，`RHfix`、`CO2fix` 为校正值，`sd` 为湿度偏差估计的标准差（%RH），`light` 为当日累计光照（mol/m²）。
+- `doubt` 为 1 表示读数突变，等待小车校准；`lost` 为 1 表示该分区通信中断；`guard` 为 1 表示安全保护生效。
+- `manual`：按位表示手动控制的设备，第 0 位为加热。`left`：手动控制的剩余分钟数，0 表示自动控制或无限期手动。
 
-**`info`**
+### 3.2 `info`
 
 ```json
 {"version": "1.1.0", "chip": "ESP32 v3.0", "ip": "10.0.2.15", "boot": "power"}
 ```
 
-**`event`**，都带 `t` 和 `type`：
+### 3.3 `event`
 
-| `type` | 其他内容 | 意思 |
+均包含 `t` 和 `type`：
+
+| `type` | 其他字段 | 含义 |
 |---|---|---|
-| `doubt` | `zone`，`jump` | 读数和模型的差突然变了 `jump` %RH，派车去看 |
-| `check` | `zone`，`rh`，`co2`，`before`，`after` | 小车核对完：固定传感器比小车多读 `rh` %RH、`co2` ppm；湿度读偏的估计从 `before` 改成 `after` |
-| `late` | `zone` | 派去这个区的小车 40 分钟没有结果，过一刻钟再派 |
-| `lost`、`found` | `zone` | 连续 3 次读不到这个区；又读到了 |
-| `boot` | `reason` | 控制器重启：`power` 上电，`watchdog` 看门狗，`update` 升级后第一次开机，`rollback` 新版不行、退回旧版，`software` 其他 |
-| `update` | `ok`，`version` 或 `why` | 升级成功；或者没成功的原因 |
-| `reply` | `id`，`ok`，`why` | 对一条指令的答复，没执行时写明原因 |
+| `doubt` | `zone`，`jump` | 模型残差突变 `jump` %RH，已派车 |
+| `check` | `zone`，`rh`，`co2`，`before`，`after` | 现场校准完成：固定传感器比小车测量值高 `rh` %RH、`co2` ppm；湿度偏差估计由 `before` 更新为 `after` |
+| `late` | `zone` | 小车 40 min 内未返回测量结果，15 min 后重新派车 |
+| `lost`、`found` | `zone` | 连续 3 次读取失败；通信恢复 |
+| `boot` | `reason` | 控制器重启：`power` 上电，`watchdog` 看门狗复位，`update` 升级后首次启动，`rollback` 版本回滚，`software` 其他 |
+| `update` | `ok`，`version` 或 `why` | 升级成功，或失败原因 |
+| `reply` | `id`，`ok`，`why` | 对指令的响应，未执行时给出原因 |
 
-**`command`**，都带 `id`（整数，后端生成，用来对上答复）和 `type`：
+### 3.4 `command`
 
-| `type` | 其他内容 | 意思 |
+均包含 `id`（整数，由后端生成，用于匹配响应）和 `type`：
+
+| `type` | 其他字段 | 含义 |
 |---|---|---|
-| `plan` | `plan` | 改设定计划，格式同 `state` 里的。温度限 10～25 ℃，湿度限 60～90 % |
-| `device` | `zone`，`device`，`value`，`minutes` | 手动开某个区的一种设备，`value` 是 0～1；`minutes` 是多少分钟后自动交还（1～1440），不写就一直手动；`value` 为 `null` 表示现在就交还自动 |
-| `auto` | 无 | 全部设备交还自动 |
-| `car` | `zone` | 派小车去这个区核对 |
-| `update` | `port`，`file`，`version` | 从后端下载这个固件并升级。后端和 MQTT 服务器在同一台机器上，所以只给端口和文件名 |
+| `plan` | `plan` | 修改设定计划，格式同 `state`。温度范围 10～25 ℃，湿度范围 60～90 % |
+| `device` | `zone`，`device`，`value`，`minutes` | 手动控制指定分区的设备。`value` 为 0～1，为 `null` 时立即恢复自动控制；`minutes` 为自动恢复前的分钟数（1～1440），省略时保持手动 |
+| `auto` | 无 | 全部设备恢复自动控制 |
+| `car` | `zone` | 派小车到指定分区校准 |
+| `update` | `port`，`file`，`version` | 从后端下载指定固件并升级。后端与 MQTT 服务器位于同一主机，因此仅给出端口和文件名。响应仅表示是否接受指令，升级结果由 `update` 事件给出 |
 
-**小车**
+### 3.5 小车
 
 ```json
 car/goal    {"id": 12, "zone": 3, "t": 29970725}
@@ -117,95 +123,117 @@ car/result  {"id": 12, "zone": 3, "from": 29970728, "to": 29970730, "T": 16.2, "
 car/state   {"t": 29970726.4, "x": 21.5, "v": 0.3, "state": "drive", "zone": 3, "id": 12}
 ```
 
-- `goal` 里 `zone` 为 0 表示回充电点。
-- `result` 是在 `from`～`to` 这几分钟里测的平均值。控制器拿固定传感器同一段时间的平均值和它比。
-- `x` 是小车离充电点的距离，单位 m。`state`：`dock` 在充电，`drive` 去测点的路上，`wait` 前面有障碍，`align` 到了测点在对准，`measure` 正在测，`idle` 测完等任务，`back` 回充电点。
-- `v` 是速度，单位 m/s，往回走是负的。
+- `goal` 中 `zone` 为 0 表示返回充电点。
+- `result` 为 `from`～`to` 时段的测量平均值，控制器将其与固定传感器同一时段的平均值比较。
+- `x`：小车与充电点的距离，m。`v`：速度，m/s，返回时为负。
+- `state`：`dock` 充电，`drive` 前往测点，`wait` 避障等待，`align` 对准测点，`measure` 测量，`idle` 待命，`back` 返回充电点。
 
-**`truth`**
+### 3.6 `truth`
 
 ```json
 {"t": 29970725, "zones": [{"T": 16.08, "RH": 85.0, "CO2": 780, "soil": 75.0}]}
 ```
 
-**`sim`**，只有演示台用：
+### 3.7 `sim`
 
-| `type` | 其他内容 | 意思 |
+仅由仿真控制台使用：
+
+| `type` | 其他字段 | 含义 |
 |---|---|---|
-| `speed` | `value` | 1 秒走几个仿真分钟，0 是暂停，1 是默认 |
-| `door` | `zone`，`minutes` | 有人开门 |
-| `splash` | `zone`，`minutes` | 有人洒水 |
-| `jump` | `zone`，`value` | 湿度传感器突然读偏 `value` %RH |
-| `mute` | `zone`，`minutes` | 这个区的从站不回应，模拟断线 |
+| `speed` | `value` | 仿真速度，仿真分钟/秒，0 为暂停，默认为 1 |
+| `door` | `zone`，`minutes` | 侧门开启 |
+| `splash` | `zone`，`minutes` | 地面洒水 |
+| `jump` | `zone`，`value` | 湿度传感器偏差突变 `value` %RH |
+| `mute` | `zone`，`minutes` | 分区从站停止响应，模拟通信中断 |
 
-## HTTP：后端 ↔ 网页和手机 APP
+## 4 HTTP：后端与客户端
 
-内容都是 JSON。时间参数都用 `t`。出错时返回对应的状态码和 `{"why": "原因"}`，内容太长返回 413，权限不够返回 403。
+请求与响应均为 JSON，时间参数使用 `t`。出错时返回相应状态码和 `{"why": "原因"}`；请求内容过长返回 413，权限不足返回 403。
 
-**登录用令牌，不用 cookie**：手机 APP 和后端不同源，cookie 带不过去。登录后拿到令牌，以后每次请求带上 `Authorization: Bearer 令牌`，7 天不用就失效。
+**身份验证**：客户端登录后获得令牌，后续请求携带 `Authorization: Bearer 令牌`，令牌 7 天未使用时失效。APP 与后端不同源，无法使用 Cookie，因此采用令牌方式。
 
-身份 `role`：`owner` 管理员，`operator` 操作员，`viewer` 只看。下面“谁能用”没写的，登录了都能用。
+**角色 `role`**：`owner` 管理员，`operator` 操作员，`viewer` 访客。未注明权限的接口对所有已登录用户开放。
 
-**账号**
+### 4.1 账号
 
-| 接口 | 用途 |
+| 接口 | 说明 |
 |---|---|
-| `GET /api/health` | 不用登录。`{"version": "1.0.0", "up": 秒数, "mqtt": true}`，APP 填后端地址时先用它试一下 |
-| `GET /api/setup` | 不用登录。还没有账号时返回 `{"needed": true}` |
-| `POST /api/setup` | 不用登录。建第一个账号，是管理员，内容 `{"name", "password"}`，返回同登录。只能用一次，以后返回 409 |
-| `POST /api/login` | 不用登录。内容 `{"name", "password"}`，返回 `{"token", "name", "role"}`。不对返回 401，连错 5 次锁 1 分钟，返回 429 |
-| `POST /api/logout` | 令牌作废，返回 204 |
-| `GET /api/me` | `{"name", "role"}`，令牌失效返回 401 |
-| `POST /api/password` | 改自己的密码，内容 `{"old", "new"}`，返回 204。别处登录的都退出 |
-| `GET /api/members` | 管理员。`[{"name", "role", "last": 上次用的时间或 null}]` |
-| `POST /api/members` | 管理员。加人，内容 `{"name", "password", "role"}`，返回 204，重名返回 409 |
-| `POST /api/members/名字` | 管理员。改身份或重设密码，内容 `{"role"}` 或 `{"password"}`，返回 204。最后一个管理员不能改成别的 |
-| `DELETE /api/members/名字` | 管理员。删掉，返回 204。不能删自己 |
+| `GET /api/health` | 无需登录。返回 `{"version": "1.0.0", "up": 秒数, "mqtt": true}`，APP 设置服务器地址时用于检测 |
+| `GET /api/setup` | 无需登录。尚未创建账号时返回 `{"needed": true}` |
+| `POST /api/setup` | 无需登录。创建管理员账号，内容 `{"name", "password"}`，返回值同登录。仅可调用一次，之后返回 409 |
+| `POST /api/login` | 无需登录。内容 `{"name", "password"}`，返回 `{"token", "name", "role"}`。验证失败返回 401；连续失败 5 次后锁定 1 min，返回 429 |
+| `POST /api/logout` | 注销令牌，返回 204 |
+| `GET /api/me` | 返回 `{"name", "role"}`，令牌失效返回 401 |
+| `POST /api/password` | 修改当前账号的密码，内容 `{"old", "new"}`，返回 204，同时注销其他设备的登录 |
+| `GET /api/members` | 管理员。返回 `[{"name", "role", "last": 最近使用时间或 null}]` |
+| `POST /api/members` | 管理员。添加成员，内容 `{"name", "password", "role"}`，返回 204，用户名重复返回 409 |
+| `POST /api/members/用户名` | 管理员。修改角色或重置密码，内容 `{"role"}` 或 `{"password"}`，返回 204。最后一名管理员的角色不能修改 |
+| `DELETE /api/members/用户名` | 管理员。删除成员，返回 204。不能删除当前账号 |
 
-**大棚**。下面的都可以带 `house=棚号`，不带就是第一个棚。
+### 4.2 大棚
 
-| 接口 | 返回 |
+以下接口均可附加参数 `house=棚号`，省略时为第一个大棚。
+
+| 接口 | 说明 |
 |---|---|
-| `GET /api/houses` | `[{"id": "1", "name": "1 号大棚", "online": {…}, "state": 最新一条或 null, "alarms": 没处理的报警有几条}]`。新的控制器一连上就会出现在这里 |
-| `GET /api/state` | `{"state": 最新一条 state 或 null, "car": 最新一条 car/state 或 null, "online": {"esp32": true, "car": true, "sim": true}, "info": 最新一条 info 或 null, "alarms": [还没恢复或者没处理的报警]}` |
-| `GET /api/history?zone=2&from=…&to=…` | 见下 |
-| `GET /api/days?from=…&to=…` | 日报。`from`、`to` 是第几天（`t / 1440` 取整），最多 31 天，见下 |
-| `GET /api/export?from=…&to=…` | 一个 CSV 文件，每分钟每区一行，最多 31 天 |
-| `GET /api/events?before=…&limit=50` | 新的在前。每条是 `event` 的内容加一个流水号 `n`；`before` 填上一页最后一条的 `n`。`reply` 不在这里 |
-| `GET /api/alarms?before=…&limit=50` | 报警记录，新的在前，格式见下 |
-| `POST /api/alarms/编号/seen`、`POST /api/alarms/seen` | 管理员、操作员。一条或者全部标成处理了，返回 204 |
-| `GET /api/settings`、`POST /api/settings` | 大棚资料和报警设置，见下。管理员才能改，只发要改的那几项，返回改完的 |
-| `GET /api/notes?before=…&limit=50` | 农事记录，新的在前：`[{"id", "t", "zone", "kind", "text", "who"}]`。`zone` 为 0 是整个棚；`kind`：`water` 浇水，`feed` 施肥，`spray` 打药，`plant` 定植，`harvest` 采收，`other` 其他 |
-| `POST /api/notify/test` | 管理员。往现在设置的群里发一条测试消息，返回 `{"ok": true, "why": null}`，没发成时写明原因 |
-| `POST /api/notes`、`DELETE /api/notes/编号` | 管理员、操作员。记一条，内容 `{"zone", "kind", "text", "t"}`，返回这一条；删一条，自己记的才能删，管理员都能删 |
-| `POST /api/commands` | 管理员、操作员；`update` 只有管理员。内容同 `command`，不带 `id`；升级时只写 `{"type": "update"}`，后端会补上文件。返回 `{"id": 17}`；控制器不在线时返回 503。控制器 10 秒没有答复，记成没成功 |
-| `GET /api/commands?before=…&limit=50` | 操作记录，新的在前：`[{"id": 17, "t": 29970725, "time": "2026-12-24T08:00:00+08:00", "who": "名字", "command": {…}, "ok": true, "why": null}]`，还没答复时 `ok` 是 `null`。改设置、改成员也记在这里，`type` 是 `settings`、`member`、`firmware` |
-| `GET /api/firmware` | 后端里存着的最新固件：`{"version", "size", "time", "who"}`，没有就是 `null` |
-| `POST /api/firmware` | 管理员。上传固件，内容就是 `greenhouse.bin`，返回同上。不是这个项目的固件返回 400 |
-| `GET /firmware/文件名` | 不用登录，给 ESP32 下载用。文件名里带一串随机的字母和数字，猜不到 |
-| `POST /api/sim` | 管理员、操作员。演示台用，内容同 `sim`，返回 204；仿真不在线时返回 503 |
+| `GET /api/houses` | 返回 `[{"id": "1", "name": "1 号大棚", "online": {…}, "state": 最新 state 或 null, "alarms": 未处理报警数}]`。新的控制器连接后自动加入列表 |
+| `DELETE /api/houses/棚号` | 管理员。删除大棚及其全部数据，返回 204。控制器在线时返回 409，须先断开控制器电源 |
+| `GET /api/state` | 返回 `{"state": 最新 state 或 null, "car": 最新 car/state 或 null, "online": {"esp32": true, "car": true, "sim": true}, "info": 最新 info 或 null, "alarms": [未恢复或未处理的报警]}` |
+| `GET /api/history?zone=2&from=…&to=…` | 历史曲线，见 4.3 |
+| `GET /api/days?from=…&to=…` | 日报，`from`、`to` 为日序号，最多 31 天，见 4.3 |
+| `GET /api/export?from=…&to=…` | 导出 CSV，最多 31 天，每分钟每分区一行，依次为时间、区号、区名、温度、湿度及其读数、CO₂ 及其读数、土壤水分、当日累计光照、8 种设备的开度、室外温度、室外湿度、日照、设定温度、设定湿度 |
+| `GET /api/events?before=…&limit=50` | 事件列表，新的在前。每条为 `event` 的内容加序号 `n`，`before` 为上一页最后一条的 `n`。不包含 `reply` |
+| `GET /api/alarms?before=…&limit=50` | 报警列表，新的在前，格式见 4.3。报警、操作记录和农事记录的 `before` 均为上一页最后一条的 `id` |
+| `POST /api/alarms/编号/seen`、`POST /api/alarms/seen` | 管理员、操作员。将单条或全部报警标为已处理，返回 204 |
+| `GET /api/settings`、`POST /api/settings` | 大棚资料与报警设置，见 4.3。仅管理员可修改，提交需要修改的项，返回完整设置 |
+| `GET /api/notes?before=…&limit=50` | 农事记录，新的在前：`[{"id", "t", "zone", "kind", "text", "who"}]`。`zone` 为 0 表示整棚；`kind`：`water` 灌溉，`feed` 施肥，`spray` 施药，`plant` 定植，`harvest` 采收，`other` 其他 |
+| `POST /api/notes`、`DELETE /api/notes/编号` | 管理员、操作员。添加记录，内容 `{"zone", "kind", "text", "t"}`，返回该记录；删除记录，操作员仅能删除本人的记录 |
+| `POST /api/notify/test` | 管理员。向已配置的群机器人发送测试消息，返回 `{"ok": true, "why": null}`，失败时给出原因 |
+| `POST /api/commands` | 管理员、操作员；`update` 仅限管理员。内容同 `command`，不含 `id`；升级时仅提交 `{"type": "update"}`，由后端补充固件信息。返回 `{"id": 17}`；控制器离线时返回 503。控制器 10 s 内未响应时记为失败 |
+| `GET /api/commands?before=…&limit=50` | 操作记录，新的在前，格式见 4.3 |
+| `GET /api/firmware` | 服务器上的最新固件：`{"version", "size", "time", "who"}`，没有时为 `null` |
+| `POST /api/firmware` | 管理员。上传固件，内容为 `greenhouse.bin`，返回值同上。非本项目固件返回 400 |
+| `GET /firmware/文件名` | 无需登录，供 ESP32 下载。文件名包含随机字符串 |
+| `POST /api/sim` | 管理员、操作员。仿真控制台使用，内容同 `sim`，返回 204；仿真程序离线时返回 503 |
 
-`/api/history` 按列返回，几列一样长，没有数据的地方是 `null`。超过 1500 个点就按时间合并取平均：
+### 4.3 数据格式
+
+**历史曲线**：按列返回，各列等长，缺失数据为 `null`。数据点超过 1500 个时，按时间合并并取平均：
 
 ```json
 {"t": [0, 1], "T": [], "RH": [], "CO2": [], "soil": [], "RHfix": [], "CO2fix": [], "u": [[], [], [], [], [], [], [], []],
  "out": {"T": [], "RH": [], "G": []}, "set": {"T": [], "RH": []}, "truth": {"T": [], "RH": [], "CO2": [], "soil": []}}
 ```
 
-`/api/days` 一天一项。`minutes` 是有多少分钟的数据；`T`、`RH`、`CO2` 是最低、平均、最高，湿度和 CO₂ 用修正以后的；`wet` 是湿度超过报警门槛的分钟数；`light` 是光照 mol/m²；`hours` 是 8 种设备折合全开多少小时，乘上额定值和面积就是用电、用水、用气：
+**日报**：每天一项，不包含无数据的日期。`minutes` 为有效数据的分钟数；`T`、`RH`、`CO2` 为最低、平均、最高值，湿度和 CO₂ 使用校正值；`wet` 为湿度超过报警阈值的分钟数；`light` 为光照，mol/m²；`hours` 为 8 种设备折合全开的小时数，乘以额定值和面积得到用电、用水和 CO₂ 用量。`minutes` 为 0 时，`T`、`RH`、`CO2` 为 `null`：
 
 ```json
 [{"day": 20812, "zones": [{"minutes": 1440, "T": [15.9, 17.2, 24.1], "RH": [70.1, 82.3, 86.0], "CO2": [398, 640, 1000], "wet": 12, "light": 14.8,
   "hours": [6.1, 4.0, 0, 2.2, 0, 0, 7.5, 0.4]}]}]
 ```
 
-报警。`end` 是恢复的时间，还没恢复是 `null`；`worst` 是最严重时的数，`lost`、`guard`、`offline` 没有；`seen` 是谁标的处理了，还没有就是 `null`；`zone` 为 0 是整个棚；`level`：2 急，1 一般，0 提醒：
+**报警**：`end` 为恢复时间，未恢复时为 `null`；`worst` 为报警期间的极值，偏差报警取绝对值，`lost`、`guard`、`offline` 无此值；`seen` 为处理人，未处理时为 `null`；`zone` 为 0 表示整棚；`level`：2 紧急，1 一般，0 提示：
 
 ```json
 {"id": 5, "house": "1", "kind": "wet", "zone": 2, "level": 1, "t": 29970725, "end": null, "worst": 93.1, "limit": 90, "seen": null}
 ```
 
-设置。`area` 是面积 m²；`rated` 是每平方米的额定值：加热、补光 W，补 CO₂ g/h，滴灌、喷雾 L/h；`notify.to`：`none`、`wecom` 企业微信、`dingtalk` 钉钉、`feishu` 飞书。`notify` 只给管理员看：
+**操作记录**：`ok` 为 `null` 表示尚未响应：
+
+```json
+{"id": 17, "t": 29970725, "time": "2026-12-24T08:00:00+08:00", "who": "用户名", "command": {"type": "auto"}, "ok": true, "why": null}
+```
+
+以下操作不经过控制器，同样写入操作记录，`command` 的内容分别为：
+
+| 操作 | `command` |
+|---|---|
+| 修改设置 | `{"type": "settings", 修改的项}`，不包含群机器人地址 |
+| 成员管理 | `{"type": "member", "do": "add"、"role"、"password" 或 "remove", "name", "role"}` |
+| 上传固件 | `{"type": "firmware", "version", "size"}` |
+| 删除大棚 | `{"type": "house", "do": "remove", "id", "name"}` |
+
+**设置**：`area` 为面积，m²；`rated` 为单位面积额定值，加热和补光为 W/m²，CO₂ 补给为 g/(h·m²)，滴灌和喷雾为 L/(h·m²)；`notify.to` 为推送平台：`none` 关闭，`wecom` 企业微信，`dingtalk` 钉钉，`feishu` 飞书。`notify` 仅对管理员返回。群机器人不推送“提示”级报警；机器人的安全设置应选择“自定义关键词”，并填写大棚名称：
 
 ```json
 {"name": "1 号大棚", "area": 384, "zones": [{"name": "1 区", "crop": "生菜", "since": "2026-12-01"}],
@@ -216,33 +244,41 @@ car/state   {"t": 29970726.4, "x": 21.5, "v": 0.3, "state": "drive", "zone": 3, 
  "notify": {"to": "none", "url": ""}}
 ```
 
-**实时推送 `WebSocket /ws/state`**：连上以后先发一条 `{"token": "令牌", "house": "1"}`，通过了服务器回 `{"topic": "hello"}`，否则用 4401 关闭。要换一个棚，再发一条 `{"house": "2"}`。之后每条是 `{"topic": …, "house": "1", "data": …}`，除了报警，只推选中的那个棚：
+修改设置时仅提交需要修改的项，后端逐层合并；修改 `zones` 时须提交 4 项，未修改的项为 `{}`。取值范围：名称 1～20 个字符，面积 1～1000000 m²，额定值 0～10000，`minutes` 0～1440（离线报警不小于 1），阈值 `limit` 如下：
+
+| `cold` | `hot` | `wet` | `co2` | `dry` | `bias` |
+|---|---|---|---|---|---|
+| −10～25 ℃ | 15～60 ℃ | 40～100 % | 500～10000 ppm | 0～98 % | 1.5～20 %RH |
+
+## 5 WebSocket：实时推送
+
+地址为 `/ws/state`。连接后客户端首先发送 `{"token": "令牌", "house": "1"}`，验证通过后服务器返回 `{"topic": "hello"}`，否则以状态码 4401 关闭连接。切换大棚时发送 `{"house": "2"}`。推送消息的格式为 `{"topic": …, "house": "1", "data": …}`，除报警外仅推送当前大棚：
 
 | `topic` | `data` |
 |---|---|
 | `state`、`car`、`truth`、`info` | 同 MQTT 的 `state`、`car/state`、`truth`、`info` |
-| `event` | 同 `/api/events` 的一条，带 `n` |
-| `alarm` | 同 `/api/alarms` 的一条，开始、恢复、标处理时各推一次。所有的棚都推 |
-| `command` | 同 `/api/commands` 的一条，新发出和得到答复时各推一次 |
+| `event` | 同 `/api/events` 中的一条，包含 `n` |
+| `alarm` | 同 `/api/alarms` 中的一条，触发、恢复和标为已处理时各推送一次，推送所有大棚 |
+| `command` | 同 `/api/commands` 中的一条，下发和收到响应时各推送一次 |
 | `online` | `{"esp32": true, "car": true, "sim": true}` |
-| `settings` | 设置改了，同 `/api/settings`，没有 `notify` |
+| `settings` | 设置发生变更，内容同 `/api/settings`，不包含 `notify` |
 
-## 演示数据
+## 6 演示数据
 
-`web/public/demo.json`：一段录下来的数据，没有后端时网页放它。由 `greenhouse/record.py` 生成，大棚是仿真的，控制用的是烧进 ESP32 的同一份 C 代码，报警是真的后端判断的。
+`web/public/demo.json` 为演示模式使用的仿真录像，由 `greenhouse/record.py` 生成。其中温室为仿真对象，控制采用与 ESP32 固件相同的 C 代码，报警由后端程序判断。
 
-- `t` 是第一条的时间，`play` 是从什么时候开始放，再往前的当作历史。所有的列都是每分钟一个数。放的时候把日期挪到“今天”。
-- `plan`、`out`、`zones`、`truth`、`events`、`alarms`、`settings`、`info` 的内容同上面的，只是每分钟的数按列存，整列都一样的只写一个数。`zones[z].u` 是 8 列。
-- `acts` 是录的时候安排的几件事：`{"type", "zone", "from", "to", "value"}`，`type` 同 `sim`，`from`、`to` 是起止时间。
-- `car` 每条是 `[t, x, v, state, zone, id]`，只在小车动的时候密一些，中间的按时间插值，停着的时候保持不变。
+- `t` 为首条数据的时间，`play` 为开始播放的时间，此前的数据作为历史。各列均为每分钟一个数值，播放时将日期平移到当天。
+- `plan`、`out`、`zones`、`truth`、`events`、`alarms`、`settings`、`info` 的内容与前文一致，其中逐分钟数据按列存储，整列相同时仅存一个数值。`zones[z].u` 为 8 列。
+- `acts` 为录制时触发的扰动：`{"type", "zone", "from", "to", "value"}`，`type` 同 `sim`，`from`、`to` 为起止时间。
+- `car` 的每条记录为 `[t, x, v, state, zone, id]`，仅在小车移动时密集记录，中间位置按时间插值，停止时保持不变。
 
-## 端口
+## 7 端口
 
-都只在本机监听。
+默认仅监听本机。需要局域网访问时，后端使用参数 `--address 0.0.0.0`（`python demo.py --phone` 已包含该参数）。
 
-| 端口 | 谁在用 |
+| 端口 | 用途 |
 |---|---|
-| 5020 | QEMU 的串口 1 |
+| 5020 | QEMU 串口 1 |
 | 1883 | Mosquitto |
-| 8080 | 后端，也提供打包好的网页 |
-| 5173 | 开发网页时的 Vite |
+| 8080 | 后端，同时提供网页端访问 |
+| 5173 | 网页端开发服务器 |
