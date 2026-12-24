@@ -1,7 +1,7 @@
 """控制器：按修正后的读数控制 8 种设备。加热、风机、CO2 用“前馈 + PI”，其余按规则开关。"""
 import numpy as np
 from params import *
-from house import hs, ppm, climate
+from house import hs, rise, ppm, climate
 
 
 def tune_pi(T0=16.0, RH0=84.0, To=4.0, rh_out=0.8, G=300.0, tc=600.0, delay=60.0):
@@ -53,12 +53,14 @@ def hold(on, start, stop):
 
 class Controller:
     """smart：加热、风机、CO2 用“前馈 + PI”，否则用阈值开关。
-    室外天气和自己开了哪些设备都是已知的，先按模型算出大概要多少，PI 只补剩下的差。"""
-    def __init__(self, shape, smart=True, target=(16.1, 84.0), known=True, co2=None, off=()):
+    室外天气和自己开了哪些设备都是已知的，先按模型算出大概要多少，PI 只补剩下的差。
+    ramp：风机的前馈把“温度正在变”也算进去。补光灯一关，温度往下掉，空气装得下的水汽变少，风机要提前开大"""
+    def __init__(self, shape, smart=True, target=(16.1, 84.0), known=True, ramp=True, co2=None, off=()):
         t = tune_pi()
         self.pi = [PI(*t[k][2:], shape) for k in ('温度', '湿度', 'CO2')]
         self.on = {k: np.zeros(shape, bool) for k in ('heat', 'fan', 'co2', 'shade', 'mist', 'lamp', 'drip')}
-        self.smart, self.target, self.known, self.co2, self.off = smart, target, known, co2, off
+        self.smart, self.target, self.known, self.ramp, self.co2, self.off = smart, target, known, ramp, co2, off
+        self.last = 0.0, 0.0                                             # 上一分钟的加热和风机
         self.light = np.zeros(shape)                                     # 今天累计的光照 mol/m2
 
     def best_co2(self, T, air, light):
@@ -74,12 +76,17 @@ class Controller:
             s['heat'] = hold(s['heat'], T < 16, T > 17)
             s['fan'] = hold(s['fan'], (RH > 84) | (T > 28), (RH < 83) & (T < 26))
             return s['heat'] * 1.0, s['fan'] * 1.0
+
+        def lose(f):                                                     # 棚内外每差 1 ℃ 散多少热
+            return CAO * F_U + CQV * (FAN * f + WINDOW * window + (F_LEAK - 1) * LEAK)
+        heat, was = self.last
+        free = LAMP_W * s['lamp'] + CRAD * sun                           # 不用加热器也有的热
+        dT = self.ramp * (HEAT * heat + free - lose(was) * (T - To)) / CQ            # 按模型，温度正在以多快的速度变
         H_set = RH_set / 100 * hs(T)
-        need_v = CEV * F_EV * (hs(T) - H_set) / np.maximum(H_set - Ho, 3e-4) - F_LEAK * LEAK
+        need_v = (CEV * F_EV * (hs(T) - H_set) - CH * H_set * rise(T) * dT) / np.maximum(H_set - Ho, 3e-4) - F_LEAK * LEAK
         fan = np.maximum(fan, self.pi[1].step(RH - RH_set, self.known * np.clip(need_v / FAN, 0, 1)))
-        air = FAN * fan + WINDOW * window + F_LEAK * LEAK
-        need_q = (CAO * F_U + CQV * (air - LEAK)) * (T_set - To) - CRAD * sun - LAMP_W * s['lamp']
-        return self.pi[0].step(T_set - T, self.known * need_q / HEAT), fan
+        self.last = self.pi[0].step(T_set - T, self.known * (lose(fan) * (T_set - To) - free) / HEAT), fan
+        return self.last
 
     def step(self, i, T, RH, C, soil, G, To, Ho):
         s, hour = self.on, i % DAY / 60
@@ -88,7 +95,7 @@ class Controller:
         sun = G * (1 - SHADE * s['shade'])
         light = sun + LAMP / PAR * s['lamp']                             # 补光折算成室外日照
         self.light += PAR * light * DT / 1e6
-        s['lamp'] = (15 <= hour < 23) & (self.light < LIGHT_SET) & (T < 25)          # 傍晚看够不够，不够就补；天热不开
+        s['lamp'] = hold(s['lamp'], T < 24.5, T > 25.5) & (15 <= hour < 23) & (self.light < LIGHT_SET)           # 傍晚看够不够，不够就补；天热不开
         s['drip'] = hold(s['drip'], soil < 70, soil > 80)
         s['shade'] = hold(s['shade'], (T > 32) & (G > 300), (T < 29) | (G < 150))    # 最后才用，会挡光
         s['mist'] = hold(s['mist'], (T > 30) & (RH < 75) | (RH < 50), (RH > 85) | (T < 28) & (RH > 55))

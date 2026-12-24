@@ -1,4 +1,4 @@
-"""全部参数。大棚和作物的取自 van Henten 生菜温室模型，其余自己设定，出处见方案文档“大棚模型”一节的表。"""
+"""全部参数。大棚和作物的取自 van Henten 生菜温室模型，其余自己设定，出处见 docs/model.md。"""
 import numpy as np
 
 DT, DAY, Z = 60.0, 1440, 4                       # 控制周期 s，一天的步数，区数
@@ -10,6 +10,7 @@ PHO, GAM = 3.55e-9, 5.2e-5                       # 光合用光的效率 kg/J，
 RESP, GROW, LOSS = 4.87e-7, 0.544, 2.65e-7       # 呼吸放出 CO2 1/s，CO2 变成干物质的比例，干物质消耗 1/s
 
 # ---- 设备 ----
+DEV = 'heat fan window co2 shade mist lamp drip'.split()                         # 凡是 8 个数的数组都按这个顺序
 HEAT, FAN, WINDOW = 220.0, 7.5e-3, 3.0e-2        # 最大加热 W/m2，风机和侧窗的最大通风 m3/(m2 s)
 SHADE, MIST, LV = 0.5, 7.0e-5, 2.45e6            # 遮阳挡掉的光，喷雾 kg/(m2 s)，水蒸发吸热 J/kg
 CO2_MAX, CO2_OUT = 3.0e-6, 7.5e-4                # 最大补 CO2 kg/(m2 s)，室外 CO2 kg/m3

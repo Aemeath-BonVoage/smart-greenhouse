@@ -26,7 +26,7 @@ class Sensors:
 
     def read(self, i, house):
         """返回一个字典：rh、C 是真值；y、yT、yC、soil 是读数；bias 是读偏"""
-        e, b = self.noise[i], self.bias(i)
+        e, b = self.noise[i % len(self.noise)], self.bias(i)
         rh, C = 100 * house.H / hs(house.T), ppm(house.X, house.T)
         return dict(rh=rh, C=C, bias=b, y=rh + b[0] + 0.5 * e[0], yT=house.T + 0.1 * e[1], yC=C + b[1] + 20 * e[2],
                     soil=100 * house.W / SOIL + e[3])

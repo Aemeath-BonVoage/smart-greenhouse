@@ -11,6 +11,18 @@ sdkconfig.old
 
 # 网页
 node_modules/
+dist/
+
+# 后端
+server/target/
+server/data/
+
+# 演示时的日志和数据
+logs/
+data/
+
+# 本机的工具路径
+local.json
 
 # 账号和密码
 .env

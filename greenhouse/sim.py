@@ -9,6 +9,25 @@ from car import FIX, Model
 KEEP = 'RH T C soil light heat fan co2 lamp mist shade drip window err errC read x'.split()
 
 
+def draw(seeds, days, skip=2, summer=False, wide=1.0):
+    """每次仿真抽一组随机数：天气、真大棚的系数、传感器的噪声和读偏、有人开门和洒水、小车的误差。
+    同一个种子每次都要抽到一样的数，所以先后顺序不能变，要加新的只能加在最后"""
+    n, R = days * DAY, [np.random.default_rng(s) for s in seeds]
+
+    def U(a, b, *k):
+        return np.stack([r.uniform(a, b, k or None) for r in R])
+    d = dict(zip(('To', 'Ho', 'G'), weather(R, n, summer)))
+    d['house'] = dict(f_ev=F_EV * U(1 - .2 * wide, 1 + .2 * wide, Z), f_u=F_U * U(1 - .1 * wide, 1 + .1 * wide, Z), blow=U(1 - .15 * wide, 1 + .15 * wide, 1))
+    d['noise'] = np.stack([r.standard_normal((n, 4, Z)) for r in R], 2)
+    d['fault'] = dict(b0=U(-1, 1, Z), b_end=U(-6, 6, Z), t0=U(1, 3, Z), dur=U(2, 5, Z), c_end=U(-150, 150, Z), jz=U(0, Z).astype(int),
+                      jt=(U(min(5, days / 2), days - 1.5) * DAY).astype(int), jump=5 * np.sign(U(-1, 1)))
+    d['door'] = U(0, Z).astype(int), (U(skip, days - 1) * DAY).astype(int)           # 某一区门开 1 小时：哪个区，什么时候
+    d['splash'] = U(0, Z).astype(int), (U(skip, days - 1) * DAY).astype(int)         # 某一区有人洒水 20 分钟
+    d['own'] = U(-1, 1, 2) * [0.5, 30]                                   # 小车自己的传感器也有一点偏
+    d['jitter'] = np.stack([r.standard_normal((n, 2, Z)) for r in R], 2) * np.array([0.25, 10])[:, None, None]     # 和测量噪声
+    return d
+
+
 def run(seeds, days=14, skip=2, summer=False, fix='none', faults=True, keep=False, wide=1.0, day_err=0.0, lag=0.0,
         control=Controller, car_kw=None, **ctl_kw):
     """跑 len(seeds) 次互相独立的仿真，返回每次仿真的各项指标。
@@ -21,31 +40,18 @@ def run(seeds, days=14, skip=2, summer=False, fix='none', faults=True, keep=Fals
     control   控制器的类，ctl_kw 传给它
     keep      True 时把每一步也记下来，放在 r['log']
     """
-    S, n, sh = len(seeds), days * DAY, (len(seeds), Z)
-    R, row = [np.random.default_rng(s) for s in seeds], np.arange(S)
+    S, n, sh, row = len(seeds), days * DAY, (len(seeds), Z), np.arange(len(seeds))
+    d = draw(seeds, days, skip, summer, wide)
+    To, Ho, G, fault, (dz, door), (sz, splash) = (d[k] for k in ('To', 'Ho', 'G', 'fault', 'door', 'splash'))
 
-    def U(a, b, *k):                                                     # 每次仿真各抽一组随机数
-        return np.stack([r.uniform(a, b, k or None) for r in R])
-
-    # ---- 抽随机数：先后顺序不能变，否则同一个种子会得到不同的结果 ----
-    To, Ho, G = weather(R, n, summer)
-    f_ev, f_u = F_EV * U(1 - .2 * wide, 1 + .2 * wide, Z), F_U * U(1 - .1 * wide, 1 + .1 * wide, Z)
-    blow = U(1 - .15 * wide, 1 + .15 * wide, 1)
-    noise = np.stack([r.standard_normal((n, 4, Z)) for r in R], 2)
-    fault = dict(b0=U(-1, 1, Z), b_end=U(-6, 6, Z), t0=U(1, 3, Z), dur=U(2, 5, Z), c_end=U(-150, 150, Z), jz=U(0, Z).astype(int),
-                 jt=(U(min(5, days / 2), days - 1.5) * DAY).astype(int), jump=5 * np.sign(U(-1, 1)))
-    dz, door = U(0, Z).astype(int), (U(skip, days - 1) * DAY).astype(int)            # 某一区门开 1 小时
-    sz, splash = U(0, Z).astype(int), (U(skip, days - 1) * DAY).astype(int)          # 某一区有人洒水 20 分钟
-    own = U(-1, 1, 2) * [0.5, 30]                                        # 小车自己的传感器也有一点偏
-
-    house = House(sh, f_ev, f_u, blow, summer, day_err, lag)
-    sensors = Sensors(noise, fault if faults else None)
-    ctl, model = control(sh, **ctl_kw), Model(house.H)
-    fixer = (FIX[fix] if isinstance(fix, str) else fix)(sh, own, **(car_kw or {}))
-    diff, quiet, u, before = np.zeros((3, 2, S, Z)), np.zeros(sh, int), None, None
+    house = House(sh, **d['house'], summer=summer, day_err=day_err, lag=lag)
+    sensors = Sensors(d['noise'], fault if faults else None)
+    ctl, model = control(sh, **ctl_kw), None
+    fixer = (FIX[fix] if isinstance(fix, str) else fix)(sh, d['own'], **(car_kw or {}))
+    diff, u, before, trips = np.zeros((3, 2, S, Z)), None, None, np.zeros((2, S))
     good, delay, switches = np.zeros(S, int), np.full(S, np.nan), np.zeros(S)
     log = {k: np.zeros((n, S) if k == 'x' else (n, S, Z), np.float32) for k in KEEP} if keep else None
-    m = {k: np.zeros(sh) for k in 'heat lamp co2 grow drip mist over cold hot err errC sunC dark'.split()}
+    m = {k: np.zeros(sh) for k in 'heat lamp co2 grow drip mist over cold hot err off errC sunC dark'.split()}
     sunny, dry, wet, peak = np.zeros(S), np.full(sh, np.inf), np.full(sh, -np.inf), np.full(sh, -np.inf)
 
     for i in range(n):
@@ -54,13 +60,15 @@ def run(seeds, days=14, skip=2, summer=False, fix='none', faults=True, keep=Fals
         s = sensors.read(i, house)
         diff[i % 3] = s['y'] - s['rh'], s['yC'] - s['C']
         # 2 模型往前算一步，和读数比；15 分钟内突然变化就报警
-        if u is not None:
-            model.advance(s['yT'], u, o)
-        jump = model.compare(i, s['y'], s['yT'])
-        alarm = (np.abs(jump) > 2.5) & (i > quiet) & (i > 60) & fixer.alarms
-        quiet[alarm] = i + 45
+        if u is None:
+            model = Model(s['y'] / 100 * hs(s['yT']))
+        else:
+            model.advance(s['yT'], u, g, o)
+        alarm, jump = model.compare(i, s['y'], s['yT'])
         # 3 修正读数
-        fixer.step(i, diff, noise[i, [0, 2]] * np.array([0.25, 10])[:, None, None], alarm, jump, model)
+        if i == skip * DAY:
+            trips = np.array([fixer.visits, fixer.dist])
+        fixer.step(i, diff, d['jitter'][i], alarm, jump, model)
         err = s['bias'] - fixer.b
         good = np.where(np.abs(err[0][row, fault['jz']]) < 1.5, good + 1, 0)         # 连续 10 分钟误差小于 1.5 算改正
         new = faults & np.isnan(delay) & (good >= 10) & (i >= fault['jt'] + 11)
@@ -91,6 +99,7 @@ def run(seeds, days=14, skip=2, summer=False, fix='none', faults=True, keep=Fals
         m['cold'] += T < T_LIMIT - 0.3
         m['hot'] += T > T_HOT
         m['err'] += np.abs(err[0])
+        m['off'] += err[0]
         m['errC'] += np.abs(err[1])
         m['sunC'] += C * (g > 40)
         sunny += G[i] > 40
@@ -106,7 +115,9 @@ def run(seeds, days=14, skip=2, summer=False, fix='none', faults=True, keep=Fals
              ppm=m['sunC'].sum(1) / (sunny * Z), dark=m['dark'].mean(1) / (days - skip) * 100,     # 白天 CO2；光照不够的天数 %
              dry=dry.min(1), wet=wet.max(1), peak=peak.max(1), outside=To[skip * DAY:].max(0),
              over=a['over'] * 100, worst=(m['over'] / N).max(1) * 100, cold=a['cold'] * 100, hot=a['hot'] * 24,
-             err=a['err'], errC=a['errC'], visits=fixer.visits / days, dist=fixer.dist / days, delay=delay,
+             err=a['err'], off=a['off'], errC=a['errC'], delay=delay,                 # 湿度读偏的估计差多少，带正负号的平均差多少
+             visits=(fixer.visits - trips[0]) / (days - skip), dist=(fixer.dist - trips[1]) / (days - skip),            # 平均每天
+             first=trips[0],                                             # 前 skip 天一共测了几次
              switches=switches / (n * Z / 60))
     if keep:
         r['log'], r['out'], r['fault'] = log, dict(To=To, Ho=Ho, G=G), fault

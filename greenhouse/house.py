@@ -12,6 +12,11 @@ def hs(T):
     return 10998.0 / (8314.0 * (T + 273.15)) * np.exp(17.4 * T / (T + 239.0))
 
 
+def rise(T):
+    """温度每高 1 ℃，饱和水汽浓度增加的比例"""
+    return 17.4 * 239 / (T + 239) ** 2 - 1 / (T + 273.15)
+
+
 def ppm(X, T):
     """CO2 从 kg/m3 换算成 ppm"""
     return X * 8.314 * (T + 273.15) / (0.04401 * 101325) * 1e6
@@ -62,7 +67,7 @@ class House:
     """真大棚。f_ev、f_u、blow 是它真实的蒸腾、散热、风机系数，每次仿真都不同，控制程序不知道。
 
     下面两项只在压力测试里用，也不告诉控制程序：
-    day_err  蒸腾白天多、夜里少的比例，用来模拟“模型的规律本身就不对”
+    day_err  蒸腾有光时多、没光时少的比例，用来模拟“模型的规律本身就不对”
     lag      加热的滞后 s
     """
     def __init__(self, shape, f_ev, f_u, blow, summer=False, day_err=0.0, lag=0.0):
@@ -76,7 +81,8 @@ class House:
         self.hot = self.hot + (u['heat'] - self.hot) * min(1.0, DT / self.lag) if self.lag else u['heat']
         real = dict(heat=HEAT * self.hot, vent=(FAN * u['fan'] + WINDOW * u['window']) * self.blow + door,
                     co2=CO2_MAX * u['co2'], mist=MIST * u['mist'] + splash, shade=u['shade'], lamp=u['lamp'])
-        f_ev = self.f_ev * (1 + self.day_err * (2 * np.minimum(1, G / 250) - 1)) if self.day_err else self.f_ev
+        light = G * (1 - SHADE * u['shade']) + LAMP / PAR * u['lamp']
+        f_ev = self.f_ev * (1 + self.day_err * (2 * np.minimum(1, light / 250) - 1))
         for _ in range(2):
             a, b, c, ev, ph = climate(self.T, self.H, self.X, real, G, To, Ho, f_ev, self.f_u)
             self.T, self.X = self.T + a * DT / 2, self.X + c * DT / 2

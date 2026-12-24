@@ -13,28 +13,52 @@ from house import hs
 class Model:
     """控制程序里自带的大棚模型：只算水汽，用来和湿度读数比。
 
-    a、c 是蒸腾和通风系数，没校准时都是 1。Sa、Sc 是模型水汽对 a、c 的灵敏度，跟着模型一起往前算。
+    k 是可以校准的 3 个系数，没校准时是 1、1、0：
+        k[0]  蒸腾      k[1]  风机和侧窗的通风      k[2]  蒸腾随光变多少：光越强，叶片的气孔开得越大
+    S 是模型水汽对这 3 个系数的灵敏度，跟着模型一起往前算。
     """
-    def __init__(self, H):
-        self.H, self.a, self.c = H.copy(), np.ones_like(H), np.ones_like(H)
-        self.Sa, self.Sc, self.sat = np.zeros_like(H), np.zeros_like(H), None
-        self.resid = np.zeros((15,) + H.shape)                           # 最近 15 分钟“读数 - 模型”
+    LIMIT, TIMES = 2.5, 4.0                                              # 15 分钟里至少变这么多 %RH、又比平时大这么多倍才报警
 
-    def advance(self, yT, u, Ho):
-        sat, q, e = hs(yT), FAN * u['fan'] + WINDOW * u['window'], self.a * CEV * F_EV
-        v = self.c * q + F_LEAK * LEAK
-        dSa = CEV * F_EV * (sat - self.H) - (e + v) * self.Sa
-        dSc = -q * (self.H - Ho) - (e + v) * self.Sc
-        self.H += DT / CH * (e * (sat - self.H) + MIST * u['mist'] - v * (self.H - Ho))
-        self.Sa += DT / CH * dSa
-        self.Sc += DT / CH * dSc
+    def __init__(self, H):
+        one = np.ones_like(H)
+        self.H, self.k, self.S, self.sat = H.copy(), np.stack([one, one, 0 * one]), np.zeros((3,) + H.shape), None
+        self.resid = np.zeros((15,) + H.shape)                           # 最近 15 分钟“读数 - 模型”
+        self.usual, self.quiet = 0 * one, np.zeros(H.shape, int)         # 平时跳变的方差；报警以后到什么时候之前不再报
+
+    def advance(self, yT, u, G, Ho):
+        """往前走一分钟。灵敏度只算本区的，经邻区绕回来的那点影响不算"""
+        sat, q, (a, c, g) = hs(yT), FAN * u['fan'] + WINDOW * u['window'], self.k
+        light = G * (1 - SHADE * u['shade']) + LAMP / PAR * u['lamp']
+        phi = light / (light + 150) - 0.3                                # 减去一天的平均，免得和 a 分不开
+        e, v = (a + g * phi) * CEV * F_EV, c * q + F_LEAK * LEAK
+        dH = e * (sat - self.H) + MIST * u['mist'] - v * (self.H - Ho)
+        x = MIX_V * np.diff(self.H, axis=-1)                             # 相邻两区换气
+        dH[..., :-1] += x
+        dH[..., 1:] -= x
+        ev = CEV * F_EV * (sat - self.H)
+        w = e + v + MIX_V * np.array([1, 2, 2, 1])                       # 本区的变化被冲淡得多快；两头 1 个邻居，中间 2 个
+        self.S += DT / CH * (np.stack([ev, -q * (self.H - Ho), ev * phi]) - w * self.S)
+        self.H += DT / CH * dH
+
+    def shift(self, at, d):
+        """系数改了 d，水汽和最近的差值都跟着挪，好像一直用的就是新系数"""
+        dH = (self.S[(slice(None),) + at] * d).sum(0)
+        self.k[(slice(None),) + at] += d
+        self.H[at] += dH
+        self.resid[(slice(None),) + at] -= 100 * dH / self.sat[at]
 
     def compare(self, i, y, yT):
-        """记下这一分钟的“读数 - 模型”，返回最近 5 分钟比之前 10 分钟变了多少"""
+        """记下这一分钟的“读数 - 模型”，返回哪些区突然变了（报警），以及最近 5 分钟比之前 10 分钟变了多少"""
         self.sat = hs(yT)
         self.resid[i % 15] = y - 100 * self.H / self.sat
         k = [(i - j) % 15 for j in range(15)]
-        return self.resid[k[:5]].mean(0) - self.resid[k[5:]].mean(0)
+        jump = self.resid[k[:5]].mean(0) - self.resid[k[5:]].mean(0)
+        limit = np.maximum(self.LIMIT, self.TIMES * np.sqrt(self.usual))
+        ring = (np.abs(jump) > limit) & (i > self.quiet) & (i > 60)
+        self.quiet[ring] = i + 45
+        if i >= 14:
+            self.usual += (np.minimum(np.abs(jump), limit) ** 2 - self.usual) / min(i - 13, DAY)
+        return ring, jump
 
 
 class NoFix:
@@ -146,51 +170,57 @@ class RoundCar(Car):
 class JointCar(Car):
     """创新点：小车测一次，同时校准传感器和大棚模型；再由校准后的模型决定什么时候派车。
 
-    每区用扩展卡尔曼滤波估计 3 个数：湿度读偏 b、模型的蒸腾系数 a、通风系数 c。C 是它们的协方差。
-        每 15 分钟：  读数 - 模型 = b + (模型湿度对 a 的灵敏度) da + (对 c 的灵敏度) dc + 噪声（方差 RM）
+    每区用扩展卡尔曼滤波估计 4 个数：湿度读偏 b 和模型的 3 个系数。C 是它们的协方差。
+        每 15 分钟：  读数 - 模型 = b + 灵敏度 * 系数的误差 + 模型自己的误差（方差至少 RM）
         小车测完：    m = b + 噪声（方差 R）
-    小车测过以后 b 准了，a、c 也跟着准；之后模型自己盯着读数，b 的方差长得慢，就不用老派车。
-    CO2 没有模型帮忙，仍按基本办法修正。QB、QA、RM 和 th 在另外的仿真上选，不用正式对比的那些。
+    固定传感器平时的读数用来校准模型，小车去现场给读偏定准，校准后的模型再盯着传感器，b 的方差长得慢，就不用老派车。
+    模型靠不靠得住，看“读数 - 模型”最近一天的波动，先扣掉“系数还没学准”本来就会造成的那部分。剩下的按最坏情况算：
+    误差一整天都朝一边偏，一天 96 个数只顶 1 个用，所以方差取它的 96 倍。模型差得远时等于不信它，剩下的就和 Car 一样。
+    CO2 没有模型帮忙，仍按基本办法修正。QA、RM 和 th 在另外的仿真上选，不用正式对比的那些。
     """
-    QB, QA, RM = 0.45 / 720, 0.02 ** 2 / DAY, 30.0                       # b、a 和 c 每分钟的方差；“读数 - 模型”的方差
+    QA, RM, SD = 0.005 ** 2 / DAY, 30.0, 0.15                            # 系数每分钟的方差；模型误差的方差；系数一开始可能差多少
 
-    def __init__(self, shape, own, th=0.8, **kw):
+    def __init__(self, shape, own, th=1.2, **kw):
         super().__init__(shape, own, th)
-        self.C = np.zeros((3, 3) + shape)
-        self.C[0, 0], self.C[1, 1], self.C[2, 2] = 4.0, 0.15 ** 2, 0.15 ** 2
+        self.C = np.zeros((4, 4) + shape)
+        self.C[0, 0] = 4.0
+        for j in (1, 2, 3):
+            self.C[j, j] = self.SD ** 2
+        self.mean, self.var = np.zeros(shape), np.full(shape, 4.0)       # “读数 - 模型”最近一天的平均，和说不清来源的方差
 
     def wait(self, alarm):
         self.P += self.Q                                                 # P 只管 CO2
-        self.C[0, 0] += self.QB
-        self.C[1, 1] += self.QA
-        self.C[2, 2] += self.QA
+        self.C[0, 0] += self.Q
+        for j in (1, 2, 3):
+            self.C[j, j] += self.QA
         self.C[0, 0][alarm] += 25.0
 
     def watch(self, i, model):
         if i % 15 != 14 or i <= 60:
             return
         C, ok = self.C, self.C[0, 0] <= 20                               # 刚报警、还没核实的区先不学
-        h = np.stack([np.ones_like(model.sat), 100 * model.Sa / model.sat, 100 * model.Sc / model.sat])
+        e = model.resid.mean(0) - self.b[0]
+        h = np.concatenate([np.ones((1,) + e.shape), 100 * model.S / model.sat])
         Ch = np.einsum('ij...,j...->i...', C, h)
-        K = Ch / ((h * Ch).sum(0) + self.RM) * ok
+        known = np.einsum('i...,ij...,j...->...', h[1:], C[1:, 1:], h[1:])           # 系数还没学准，本来就该有这么大的误差
+        d = (e - self.mean) * ok
+        self.mean += d / 96
+        self.var += (d ** 2 - known - self.var) * ok / 96
+        K = Ch / ((h * Ch).sum(0) + np.maximum(self.RM, 96 * self.var)) * ok
         C -= K[:, None] * Ch[None]
-        self.shift(slice(None), K * (model.resid.mean(0) - self.b[0]), model)
+        self.b[0] += K[0] * e
+        model.shift((slice(None), slice(None)), K[1:] * e)
 
     def learn(self, k, z, m, model):
         c = self.C[:, 0, k, z].copy()
         K = c / (c[0] + self.R)
         self.C[:, :, k, z] -= np.outer(K, c)
-        self.shift((k, z), K * (m[0] - self.b[0, k, z]), model)
+        d = K * (m[0] - self.b[0, k, z])
+        self.b[0, k, z] += d[0]
+        model.shift((k, z), d[1:])
         g = self.P[k, z] / (self.P[k, z] + self.R)
         self.b[1, k, z] += g * (m[1] - self.b[1, k, z])
         self.P[k, z] *= 1 - g
-
-    def shift(self, at, d, model):
-        """把三个数的修正量写回去；系数变了，模型的水汽也跟着挪"""
-        self.b[0][at] += d[0]
-        model.a[at] += d[1]
-        model.c[at] += d[2]
-        model.H[at] += model.Sa[at] * d[1] + model.Sc[at] * d[2]
 
     def want(self):
         return self.C[0, 0] > self.th
