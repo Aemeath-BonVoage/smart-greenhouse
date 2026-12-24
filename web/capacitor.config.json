@@ -1,0 +1,18 @@
+{
+  "appId": "io.github.greenhouse",
+  "appName": "智慧大棚",
+  "webDir": "dist",
+  "loggingBehavior": "none",
+  "server": {
+    "androidScheme": "http"
+  },
+  "android": {
+    "backgroundColor": "#F3EEF4"
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_notify",
+      "iconColor": "#63065F"
+    }
+  }
+}

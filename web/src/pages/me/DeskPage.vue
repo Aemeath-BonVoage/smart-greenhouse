@@ -1,0 +1,88 @@
+<!-- 仿真控制台：触发扰动、调节仿真速度、对比真值。演示模式下跳转到录像中的对应时刻 -->
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import ActArt from '../../components/ActArt.vue'
+import AppIcon from '../../components/AppIcon.vue'
+import ListState from '../../components/ListState.vue'
+import PickOne from '../../components/PickOne.vue'
+import PlayBar from '../../components/PlayBar.vue'
+import SubPage from '../../components/SubPage.vue'
+import TruthChart from '../../components/TruthChart.vue'
+import { sayError } from '../../data/source'
+import { ACTS, actOf, simOf } from '../../lib/acts'
+import { vBlock } from '../../lib/block'
+import { GAP, hm } from '../../lib/format'
+import { say } from '../../lib/toast'
+import { useHouse } from '../../stores/house'
+import { useSession } from '../../stores/session'
+import { useStage } from '../../stores/stage'
+import type { Act } from '../../types'
+
+const house = useHouse(), session = useSession(), stage = useStage(), router = useRouter()
+const zones = computed(() => (house.state?.zones ?? []).map((_, i) => ({ value: i + 1, text: house.name(i + 1) })))
+const speeds = [{ value: 0, text: '暂停' }, ...[0.1, 0.5, 1, 2, 5, 10].map(value => ({ value, text: String(value) }))]
+const did = ref('')                                              // 最近一次触发的扰动，提供跳转按钮
+
+const recorded = (type: Act['type']) => house.film?.acts.find(a => a.type === type)
+/** 所选分区中进行中的扰动及剩余时间 */
+const left = (type: Act['type']) => {
+  const now = house.now ?? 0, a = house.film ? undefined : house.acts.findLast(x => x.type === type && x.zone === house.zone && x.from <= now && now < x.to)
+  return a && Math.ceil(a.to - now)
+}
+async function go(type: Act['type']) {
+  const a = recorded(type)
+  if (a) { stage.visit(a); return router.push('/') }
+  await house.sim(simOf(type, house.zone)).then(() => { did.value = `已触发：${house.name(house.zone)}，${actOf(type).title}` }, e => say(sayError(e), true))
+}
+function watchIt() {
+  stage.view = 'zone'
+  router.push('/')
+}
+const speed = computed({ get: () => house.speed, set: value => { if (value !== null) house.sim({ type: 'speed', value }).catch(e => say(sayError(e), true)) } })
+const no = computed(() => (house.film ? '' : session.why))
+</script>
+
+<template>
+  <SubPage title="仿真控制台" up="/me">
+    <div v-if="!house.state || !house.film && !house.online.sim" class="sheet"><ListState :busy="!house.ready"><b>仿真程序未连接</b></ListState></div>
+    <template v-else>
+      <section class="sheet bar"><PlayBar v-if="house.film" :film="house.film" />
+        <template v-else>
+          <div><h2>仿真速度</h2><p class="soft small">分钟/秒</p></div><PickOne v-model="speed" label="仿真速度，分钟/秒" :options="speeds" :disabled="!!no" />
+          <div><h2>分区</h2></div><PickOne v-model="house.zone" label="分区" :options="zones" />
+        </template>
+      </section>
+      <div class="tiles">
+        <button v-for="a in ACTS" :key="a.type" v-block="no" class="sheet" :class="{ on: left(a.type) }" @click="go(a.type)">
+          <ActArt :type="a.type" />
+          <h3>{{ a.title }}</h3>
+          <p v-if="recorded(a.type)" class="when even">{{ house.name(recorded(a.type)!.zone) }}，{{ hm(recorded(a.type)!.from) }}</p>
+          <p v-else-if="left(a.type)" class="when even">剩余 {{ left(a.type) }}{{ GAP }}分钟</p>
+          <p v-else class="soft small">{{ a.text }}</p>
+        </button>
+      </div>
+      <Transition name="pop"><p v-if="did" class="did" role="status"><AppIcon name="check" :size="22" />{{ did }}<button class="btn main" @click="watchIt">查看总览</button></p></Transition>
+      <TruthChart />
+    </template>
+  </SubPage>
+</template>
+
+<style scoped>
+.bar { padding-block: var(--s3); }
+.bar:not(:has(.line)) { display: grid; grid-template-columns: 8rem minmax(0, 1fr); align-items: center; gap: var(--s3); padding-block: 1.125rem; }
+h2 { font-size: var(--t3); }
+.tiles { display: grid; gap: var(--s4); grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.tiles button { display: grid; align-content: start; gap: .125rem; padding: var(--s4) 1.125rem; text-align: left; transition: scale var(--spring), background var(--quick); }
+.tiles button:hover { background: #fff; }
+.tiles button:active { scale: .97; }
+.tiles .on { box-shadow: inset 0 0 0 2px var(--gold); }
+.tiles svg { margin-bottom: var(--s3); }
+.when { font-size: var(--t2); font-weight: 600; color: var(--purple); }
+.on .when { color: var(--gold-ink); }
+.did { display: flex; align-items: center; gap: var(--s3); padding: .375rem .375rem .375rem 1.125rem; border-radius: var(--cap); background: #f1e4f0; font-weight: 600; }
+.did svg { color: var(--purple); }
+.did .btn { margin-left: auto; }
+@media (max-width: 1199px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3); } }
+@media (max-width: 959px) { .bar:not(:has(.line)) { grid-template-columns: minmax(0, 1fr); } .bar :deep(label) { padding: 0; } }
+</style>

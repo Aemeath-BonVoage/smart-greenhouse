@@ -1,0 +1,22 @@
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.7.2'
+    }
+}
+
+apply from: 'variables.gradle'
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    // 统一构建工具版本，避免插件引入其他版本
+    plugins.withId('com.android.base') {
+        android.buildToolsVersion = '35.0.0'
+    }
+}

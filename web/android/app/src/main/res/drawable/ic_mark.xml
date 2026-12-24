@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 图标前景，依据 public/icon.svg 绘制。系统会按圆形或方形裁剪，四周留有余量 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="1.15" android:scaleY="1.15" android:translateX="17.2" android:translateY="17.8">
+        <path android:pathData="M12,49V34C12,22 21,14 32,14s20,8 20,20v15z" android:strokeColor="#63065F" android:strokeWidth="4.5" android:strokeLineJoin="round" />
+        <path android:pathData="M32,48V36c0,-6 -5,-8 -10,-8 0,5 4,8 10,8 0,-8 5,-11 11,-11 0,7 -5,11 -11,11" android:strokeColor="#B88029" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    </group>
+</vector>

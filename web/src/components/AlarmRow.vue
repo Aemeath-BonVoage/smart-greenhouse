@@ -1,0 +1,49 @@
+<!-- 报警列表项 -->
+<script setup lang="ts">
+import { sayError } from '../data/source'
+import { ALARMS, alarmDetail, alarmState, alarmTitle } from '../lib/alarms'
+import { vBlock } from '../lib/block'
+import { hm, when } from '../lib/format'
+import { say } from '../lib/toast'
+import { useHouse } from '../stores/house'
+import { useSession } from '../stores/session'
+import type { Alarm } from '../types'
+import AppIcon from './AppIcon.vue'
+
+defineProps<{ alarm: Alarm; picked: boolean }>()
+const house = useHouse(), session = useSession()
+const done = (a: Alarm) => house.seen(session.name, a.id).then(() => { if (house.film) session.saved() }, e => say(sayError(e), true))
+</script>
+
+<template>
+  <li :class="[`l${alarm.level}`, { picked, over: alarm.end !== null, seen: alarm.seen }]">
+    <span class="dot"><AppIcon :name="ALARMS[alarm.kind].icon" :size="22" /></span>
+    <h3><RouterLink :to="`/messages/alarms/${alarm.id}`" replace>{{ alarmTitle(alarm, house.name) }}</RouterLink><em v-if="alarm.level === 2 && alarm.end === null">紧急</em></h3>
+    <p class="how">{{ alarmDetail(alarm) }}</p>
+    <p class="state lines">{{ alarmState(alarm, house.now ?? alarm.t) }}</p>
+    <time class="even">{{ alarm.seen ? hm(alarm.t) : when(alarm.t, house.now) }}</time>
+    <button v-if="!alarm.seen && session.hands" v-block="session.away" class="btn" @click="done(alarm)">标为已处理</button>
+  </li>
+</template>
+
+<style scoped>
+li { position: relative; display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) auto; gap: 0 var(--s3); padding: .875rem 1.125rem; transition: background var(--quick); }
+li:hover { background: rgb(42 36 48 / .03); }
+.picked, .picked:hover { background: rgb(99 6 95 / .07); }
+h3, .how, .state { grid-column: 2; }
+.state { grid-row: 3; }
+.dot { grid-row: 1 / 4; display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: 50%; background: #fbe2dc; color: var(--alert-ink); }
+.l2 .dot { background: var(--alert); color: #fff; }
+.l0 .dot { background: var(--gold-wash); color: var(--gold-ink); }
+.over.seen .dot { background: var(--fill); color: var(--ink-2); }
+a { color: inherit; text-decoration: none; }
+a::after { content: ""; position: absolute; inset: 0; }
+a:focus-visible { outline: 0; }
+a:focus-visible::after { outline: 3px solid var(--gold); outline-offset: -3px; border-radius: var(--r2); }
+h3 { font-weight: 650; }
+em { margin-left: .375rem; padding: 0 .4375rem; border-radius: var(--cap); background: var(--alert); color: #fff; font: 650 .75rem/1.25rem var(--font); display: inline-block; }
+p { font-size: var(--t2); color: var(--ink-2); line-height: 1.45; }
+time { grid-area: 1 / 3; justify-self: end; font-size: .8125rem; color: var(--ink-2); padding-top: .125rem; white-space: nowrap; }
+.btn { position: relative; grid-area: 2 / 3 / 4; align-self: end; min-height: 2.5rem; padding: 0 var(--s4); font-size: var(--t2); }
+@media (max-width: 959px) { .how { grid-column: 2 / -1; } .state { align-self: center; } .btn { grid-row: 3; min-height: 2.75rem; } }
+</style>
