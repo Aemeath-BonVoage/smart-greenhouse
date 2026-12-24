@@ -1,0 +1,42 @@
+[package]
+name = "greenhouse-server"
+version = "1.0.0"
+edition = "2024"
+description = "智慧大棚后端：接收 MQTT 数据并写入数据库，推送至客户端，将客户端指令转发至控制器"
+license = "MIT"
+publish = false
+
+# 测试集中在 tests 目录，源码中不含单元测试
+[lib]
+test = false
+doctest = false
+
+[[bin]]
+name = "greenhouse-server"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+base64 = "0.23.1"
+bcrypt = "0.19.3"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+getrandom = "0.4.4"
+rumqttc = { version = "0.25.1", default-features = false }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+tower-http = { version = "0.7.1", features = ["fs", "cors"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+
+[profile.release]
+lto = "thin"
+strip = true
