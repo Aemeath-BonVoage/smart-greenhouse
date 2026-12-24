@@ -1,9 +1,9 @@
-"""把日光温室生菜的原始 Excel 转成 CSV，只需运行一次：python -I data/convert.py
+"""将日光温室生菜的原始 Excel 数据转换为 CSV，仅需运行一次：python -I data/convert.py
 
 数据：Sun W. 等，Raw data and source code for: A full-scale climate model of the Chinese solar greenhouse，
-Mendeley Data，doi:10.17632/x67mw8fwd2.2，许可 CC BY 4.0。原始文件在 raw/，没有改动。
+Mendeley Data，doi:10.17632/x67mw8fwd2.2，许可 CC BY 4.0。原始文件位于 raw/，未作修改。
 
-exp2020：2020 年 4 月 9 日到 5 月 14 日（暖季）；exp2022：2022 年 1 月 30 日到 3 月 16 日（冷季）。5 分钟一条。
+exp2020：2020 年 4 月 9 日～5 月 14 日（暖季）；exp2022：2022 年 1 月 30 日～3 月 16 日（冷季）。采样间隔 5 min。
 """
 import csv
 import datetime as dt
@@ -15,16 +15,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 NS = {'m': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
 RID = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id'
-SHEETS = {                                                               # 工作表：各列的新名字
-    'Outdoor climate': ['Co', 'To', 'RHo', 'Go', 'wind'],                # 室外 CO2 ppm，温度 ℃，相对湿度 %，太阳辐射 W/m2，风速 m/s
+SHEETS = {                                                               # 工作表名：各列的新名称
+    'Outdoor climate': ['Co', 'To', 'RHo', 'Go', 'wind'],                # 室外 CO2 ppm，温度 ℃，相对湿度 %，太阳辐射 W/m²，风速 m/s
     'Controls': ['blanket', 'roof', 'side'],                             # 保温被、顶通风口、侧通风口的开度 %
-    'Greenhouse climate': ['C', 'T', 'RH', 'G'],                         # 棚内 CO2 ppm，温度 ℃，相对湿度 %，太阳辐射 W/m2
+    'Greenhouse climate': ['C', 'T', 'RH', 'G'],                         # 室内 CO2 ppm，温度 ℃，相对湿度 %，太阳辐射 W/m²
 }
 CROP = 'Lettuce growth summary_Sim'
 
 
 def sheets(path):
-    """不依赖 openpyxl，直接读 xlsx 里的 XML。返回 {工作表名: 行的列表}，单元格按列号放好"""
+    """直接解析 xlsx 中的 XML，不依赖 openpyxl。返回 {工作表名: 行的列表}，每行按列号索引单元格"""
     z = zipfile.ZipFile(path)
     text = []
     if 'xl/sharedStrings.xml' in z.namelist():
@@ -56,7 +56,7 @@ def number(x):
 
 
 def grid(serial):
-    """Excel 日期 → 最近的整 5 分钟"""
+    """Excel 日期对齐至最近的整 5 min，返回以 5 min 计的序号"""
     return round(serial * 288)
 
 
@@ -82,8 +82,8 @@ for year, name in ((2020, 'ClimateCropControl_Exp_v1.xlsx'), (2022, 'ClimateCrop
     lai, dry = head.index('LAI'), head.index('Xd')
     with open(HERE / f'exp{year}_crop.csv', 'w', newline='', encoding='utf-8') as f:
         w = csv.writer(f)
-        w.writerow(['time', 'LAI', 'Xd'])                                # 叶面积指数，干重 kg/m2
+        w.writerow(['time', 'LAI', 'Xd'])                                # 叶面积指数，干重 kg/m²
         for row in book[CROP][1:]:
             if number(row.get(0)):
                 w.writerow([stamp(grid(number(row[0]))), number(row.get(lai)), number(row.get(dry))])
-    print(year, stamp(ks[0]), '～', stamp(ks[-1]), '共', len(ks), '行；缺值', {c: sum(table.get(k, {}).get(c) is None for k in ks) for c in cols})
+    print(year, stamp(ks[0]), '～', stamp(ks[-1]), '共', len(ks), '行；缺失值', {c: sum(table.get(k, {}).get(c) is None for k in ks) for c in cols})

@@ -1,9 +1,9 @@
-"""小车和核对办法：小车去现场测，修正固定传感器的读偏。
+"""巡检小车与传感器校准方法：利用小车的现场测量估计固定传感器的偏差。
 
-每种办法都是一个类，对外只有两样东西：
-    b      对读偏的估计，形状 (2, S, Z)：湿度 %RH，CO2 ppm。控制器用“读数 - b”
+每种校准方法为一个类，对外接口如下：
+    b      偏差估计，形状 (2, S, Z)：湿度 %RH，CO2 ppm。控制器采用校正值“读数 - b”
     step   每分钟调用一次
-想加新的核对办法，继承 Car，改 wait（时间过去后有多没把握）、learn（测完一次怎么更新）、want（哪些区该去）就行。
+新增校准方法时继承 Car，并重写 wait（时间更新）、learn（量测更新）和 want（派车条件）。
 """
 import numpy as np
 from params import *
@@ -11,44 +11,44 @@ from house import hs
 
 
 class Model:
-    """控制程序里自带的大棚模型：只算水汽，用来和湿度读数比。
+    """控制器内置的温室模型：仅含水汽平衡，用于计算湿度读数与模型预测的残差。
 
-    k 是可以校准的 3 个系数，没校准时是 1、1、0：
-        k[0]  蒸腾      k[1]  风机和侧窗的通风      k[2]  蒸腾随光变多少：光越强，叶片的气孔开得越大
-    S 是模型水汽对这 3 个系数的灵敏度，跟着模型一起往前算。
+    k 为 3 个可校准系数，标称值为 1、1、0：
+        k[0]  蒸腾      k[1]  风机与侧窗通风      k[2]  蒸腾的光照调制：光照增强时气孔开度增大，蒸腾随之增加
+    S 为模型水汽浓度对这 3 个系数的灵敏度，与模型同步递推。
     """
-    LIMIT, TIMES = 2.5, 4.0                                              # 15 分钟里至少变这么多 %RH、又比平时大这么多倍才报警
+    LIMIT, TIMES = 2.5, 4.0                                              # 突变阈值取 LIMIT（%RH）与 TIMES 倍残差日常跳变标准差中的较大者
 
     def __init__(self, H):
         one = np.ones_like(H)
         self.H, self.k, self.S, self.sat = H.copy(), np.stack([one, one, 0 * one]), np.zeros((3,) + H.shape), None
-        self.resid = np.zeros((15,) + H.shape)                           # 最近 15 分钟“读数 - 模型”
-        self.usual, self.quiet = 0 * one, np.zeros(H.shape, int)         # 平时跳变的方差；报警以后到什么时候之前不再报
+        self.resid = np.zeros((15,) + H.shape)                           # 最近 15 min 的残差（读数 - 模型），%RH
+        self.usual, self.quiet = 0 * one, np.zeros(H.shape, int)         # 残差日常跳变的方差；报警后抑制期的截止时刻
 
     def advance(self, yT, u, G, Ho):
-        """往前走一分钟。灵敏度只算本区的，经邻区绕回来的那点影响不算"""
+        """递推 1 min。灵敏度仅计本分区系数的直接影响，忽略经相邻分区耦合的间接影响"""
         sat, q, (a, c, g) = hs(yT), FAN * u['fan'] + WINDOW * u['window'], self.k
         light = G * (1 - SHADE * u['shade']) + LAMP / PAR * u['lamp']
-        phi = light / (light + 150) - 0.3                                # 减去一天的平均，免得和 a 分不开
+        phi = light / (light + 150) - 0.3                                # 减去日均值，避免 g 与 a 相互耦合而难以辨识
         e, v = (a + g * phi) * CEV * F_EV, c * q + F_LEAK * LEAK
         dH = e * (sat - self.H) + MIST * u['mist'] - v * (self.H - Ho)
-        x = MIX_V * np.diff(self.H, axis=-1)                             # 相邻两区换气
+        x = MIX_V * np.diff(self.H, axis=-1)                             # 相邻分区间的换气
         dH[..., :-1] += x
         dH[..., 1:] -= x
         ev = CEV * F_EV * (sat - self.H)
-        w = e + v + MIX_V * np.array([1, 2, 2, 1])                       # 本区的变化被冲淡得多快；两头 1 个邻居，中间 2 个
+        w = e + v + MIX_V * np.array([1, 2, 2, 1])                       # 水汽方程的衰减系数 m/s；相邻分区数：两端为 1，中间为 2
         self.S += DT / CH * (np.stack([ev, -q * (self.H - Ho), ev * phi]) - w * self.S)
         self.H += DT / CH * dH
 
     def shift(self, at, d):
-        """系数改了 d，水汽和最近的差值都跟着挪，好像一直用的就是新系数"""
+        """系数修正 d 后，按灵敏度同步修正水汽浓度和近期残差，近似等效于始终采用新系数"""
         dH = (self.S[(slice(None),) + at] * d).sum(0)
         self.k[(slice(None),) + at] += d
         self.H[at] += dH
         self.resid[(slice(None),) + at] -= 100 * dH / self.sat[at]
 
     def compare(self, i, y, yT):
-        """记下这一分钟的“读数 - 模型”，返回哪些区突然变了（报警），以及最近 5 分钟比之前 10 分钟变了多少"""
+        """记录本分钟的残差，返回各分区的突变报警标志，以及最近 5 min 与此前 10 min 残差均值之差"""
         self.sat = hs(yT)
         self.resid[i % 15] = y - 100 * self.H / self.sat
         k = [(i - j) % 15 for j in range(15)]
@@ -62,9 +62,7 @@ class Model:
 
 
 class NoFix:
-    """不处理"""
-    alarms = False                                                       # 用不用报警
-
+    """不校正：偏差估计恒为 0，作为对照"""
     def __init__(self, shape, own, **kw):
         self.b, self.visits, self.dist = np.zeros((2,) + shape), np.zeros(shape[0]), np.zeros(shape[0])
 
@@ -73,35 +71,33 @@ class NoFix:
 
 
 class ModelOnly(NoFix):
-    """只靠模型修正：读偏 = “读数 - 模型”的缓慢平均；突然变化时一次改到位"""
-    alarms = True
-
+    """仅模型校正：偏差估计取残差的一阶低通滤波值（时间常数 6 h），报警时按突变量一次修正"""
     def step(self, i, diff, noise, alarm, jump, model):
         self.b[0] += DT / 21600 * (model.resid[i % 15] - self.b[0])
         self.b[0][alarm] += jump[alarm]
 
 
 class Car(NoFix):
-    """小车按需核对：一维卡尔曼滤波。P 是估计的方差，越大越没把握；P 超过 th 就派车"""
-    alarms, R, Q = True, 0.1, 0.9 / 720                                  # R 小车一次测量的方差，Q 读偏每分钟的方差
+    """按需校准：各分区采用一维卡尔曼滤波，P 为偏差估计的误差方差，超过阈值 th 时派车"""
+    R, Q = 0.1, 0.9 / 720                                                # R 小车单次测量的噪声方差，Q 偏差每分钟的过程噪声方差，(%RH)²
 
     def __init__(self, shape, own, th=1.0, **kw):
         super().__init__(shape, own)
         S = shape[0]
         self.own, self.th = own, np.broadcast_to(np.asarray(th, float), (S,))[:, None]
         self.P = np.full(shape, 4.0)
-        self.x, self.goal, self.done = np.zeros(S), np.full(S, -1), np.zeros(S, int)      # 位置，要去的区，测完的时刻
+        self.x, self.goal, self.done = np.zeros(S), np.full(S, -1), np.zeros(S, int)      # 位置 m，目标分区（-1 表示空闲），测量完成时刻
 
-    # ---- 估计 ----
+    # ---- 偏差估计 ----
     def wait(self, alarm):
-        self.P += self.Q                                                 # 不去测，把握就慢慢变小
+        self.P += self.Q                                                 # 时间更新：无现场测量时误差方差逐步增大
         self.P[alarm] = 25.0
 
     def watch(self, i, model):
-        """两次出车之间还能用上的信息。基本办法没有"""
+        """两次现场测量之间的量测更新，由子类实现，按需校准不使用"""
 
     def learn(self, k, z, m, model):
-        """第 k 次仿真的 z 区测完，m 是测出的（湿度读偏，CO2 读偏）"""
+        """量测更新：第 k 次仿真的 z 区完成现场测量，m 为测得的偏差（湿度，CO2）"""
         K = self.P[k, z] / (self.P[k, z] + self.R)
         self.b[:, k, z] += K * (m - self.b[:, k, z])
         self.P[k, z] *= 1 - K
@@ -110,17 +106,17 @@ class Car(NoFix):
         return self.P > self.th
 
     def pick(self, k, want):
-        if self.P[k].max() > 5:                                          # 有报警，先去报警的区
+        if self.P[k].max() > 5:                                          # 存在报警时优先前往报警分区
             return int(np.argmax(self.P[k]))
-        c = np.nonzero(want)[0]                                          # 其余挑最近的
+        c = np.nonzero(want)[0]                                          # 否则前往距离最近的待校准分区
         return int(c[np.argmin(np.abs(ZONE_X[c] - self.x[k]))])
 
-    # ---- 走车 ----
+    # ---- 小车调度 ----
     def step(self, i, diff, noise, alarm, jump, model):
-        """diff：最近 3 分钟“固定传感器 - 现场真值”；noise：小车自己的测量噪声；own：小车传感器自己的偏差"""
+        """diff：最近 3 min 固定传感器读数与现场真值之差；noise：小车的量测噪声；own：小车传感器的固定偏差"""
         self.wait(alarm)
         self.watch(i, model)
-        for k in np.nonzero((self.goal >= 0) & (self.done == i))[0]:     # 测完：和固定传感器同一段时间的平均值比
+        for k in np.nonzero((self.goal >= 0) & (self.done == i))[0]:     # 测量完成：与固定传感器同一时段的均值比较
             z = self.goal[k]
             self.learn(k, z, diff[:, :, k, z].mean(0) - self.own[k] - noise[:, k, z], model)
             self.goal[k] = -1
@@ -131,7 +127,7 @@ class Car(NoFix):
             return
         idle, want = self.goal < 0, self.want()
         busy = want.any(1)
-        for k in np.nonzero(idle & ~busy & (self.x != 0))[0]:            # 没活就回充电点
+        for k in np.nonzero(idle & ~busy & (self.x != 0))[0]:            # 无任务时返回充电点
             self.dist[k] += self.x[k]
             self.x[k] = 0.0
         for k in np.nonzero(idle & busy)[0]:
@@ -144,9 +140,7 @@ class Car(NoFix):
 
 
 class RoundCar(Car):
-    """小车定时巡检：每隔 every_h 小时把 4 个区走一圈"""
-    alarms = False
-
+    """定时校准：每隔 every_h 小时依次巡检 4 个分区"""
     def __init__(self, shape, own, every_h=12, **kw):
         super().__init__(shape, own)
         self.every, self.queue = int(every_h * 60), [[] for _ in range(shape[0])]
@@ -168,17 +162,17 @@ class RoundCar(Car):
 
 
 class JointCar(Car):
-    """创新点：小车测一次，同时校准传感器和大棚模型；再由校准后的模型决定什么时候派车。
+    """联合校准（创新点）：单次现场测量同时校准传感器偏差与温室模型，并由校准后的模型决定派车时机。
 
-    每区用扩展卡尔曼滤波估计 4 个数：湿度读偏 b 和模型的 3 个系数。C 是它们的协方差。
-        每 15 分钟：  读数 - 模型 = b + 灵敏度 * 系数的误差 + 模型自己的误差（方差至少 RM）
-        小车测完：    m = b + 噪声（方差 R）
-    固定传感器平时的读数用来校准模型，小车去现场给读偏定准，校准后的模型再盯着传感器，b 的方差长得慢，就不用老派车。
-    模型靠不靠得住，看“读数 - 模型”最近一天的波动，先扣掉“系数还没学准”本来就会造成的那部分。剩下的按最坏情况算：
-    误差一整天都朝一边偏，一天 96 个数只顶 1 个用，所以方差取它的 96 倍。模型差得远时等于不信它，剩下的就和 Car 一样。
-    CO2 没有模型帮忙，仍按基本办法修正。QA、RM 和 th 在另外的仿真上选，不用正式对比的那些。
+    各分区采用扩展卡尔曼滤波估计 4 个状态：湿度偏差 b 和 3 个模型系数，C 为误差协方差。量测方程：
+        每 15 min：   读数 - 模型 = b + 灵敏度 * 系数误差 + 模型误差（方差不小于 RM）
+        现场测量后：  m = b + 量测噪声（方差 R）
+    固定传感器的日常读数用于校准模型，现场测量用于确定偏差。校准后的模型持续约束偏差估计，使 b 的方差增长减缓，从而减少派车次数。
+    模型误差的方差由新息最近一天的波动估计，并扣除系数不确定性引起的部分。剩余部分按最不利情况处理：假设误差在一天内完全相关，
+    96 个采样仅相当于 1 个独立样本，因此方差取 96 倍。模型严重失配时，模型信息的权重趋近于零，方法退化为 Car。
+    CO2 无对应的模型信息，仍按 Car 的方法校正。QA、RM 和 th 在参数选取用的仿真（TUNE）上确定，不使用正式对比的仿真（FRESH）。
     """
-    QA, RM, SD = 0.005 ** 2 / DAY, 30.0, 0.15                            # 系数每分钟的方差；模型误差的方差；系数一开始可能差多少
+    QA, RM, SD = 0.005 ** 2 / DAY, 30.0, 0.15                            # 系数每分钟的过程噪声方差；模型误差方差的下限；系数初始误差的标准差
 
     def __init__(self, shape, own, th=1.2, **kw):
         super().__init__(shape, own, th)
@@ -186,10 +180,10 @@ class JointCar(Car):
         self.C[0, 0] = 4.0
         for j in (1, 2, 3):
             self.C[j, j] = self.SD ** 2
-        self.mean, self.var = np.zeros(shape), np.full(shape, 4.0)       # “读数 - 模型”最近一天的平均，和说不清来源的方差
+        self.mean, self.var = np.zeros(shape), np.full(shape, 4.0)       # 新息最近一天的均值；扣除系数不确定性后的剩余方差
 
     def wait(self, alarm):
-        self.P += self.Q                                                 # P 只管 CO2
+        self.P += self.Q                                                 # P 仅用于 CO2
         self.C[0, 0] += self.Q
         for j in (1, 2, 3):
             self.C[j, j] += self.QA
@@ -198,11 +192,11 @@ class JointCar(Car):
     def watch(self, i, model):
         if i % 15 != 14 or i <= 60:
             return
-        C, ok = self.C, self.C[0, 0] <= 20                               # 刚报警、还没核实的区先不学
+        C, ok = self.C, self.C[0, 0] <= 20                               # 报警后尚未完成现场校准的分区暂停更新
         e = model.resid.mean(0) - self.b[0]
         h = np.concatenate([np.ones((1,) + e.shape), 100 * model.S / model.sat])
         Ch = np.einsum('ij...,j...->i...', C, h)
-        known = np.einsum('i...,ij...,j...->...', h[1:], C[1:, 1:], h[1:])           # 系数还没学准，本来就该有这么大的误差
+        known = np.einsum('i...,ij...,j...->...', h[1:], C[1:, 1:], h[1:])           # 系数不确定性引起的新息方差
         d = (e - self.mean) * ok
         self.mean += d / 96
         self.var += (d ** 2 - known - self.var) * ok / 96

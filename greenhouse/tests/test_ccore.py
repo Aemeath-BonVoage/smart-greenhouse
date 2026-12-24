@@ -1,4 +1,4 @@
-"""ESP32 用的 C 控制程序，在电脑上编译出来测。没有 C 编译器就跳过。运行：python -m pytest tests/test_ccore.py -q"""
+"""固件 C 控制代码的电脑端测试，未安装 C 编译器时跳过。运行：python -m pytest tests/test_ccore.py -q"""
 import ctypes as ct
 import numpy as np
 import pytest
@@ -19,26 +19,26 @@ HEAT = DEV.index('heat')
 
 
 def test_header_is_up_to_date():
-    """改了 params.py 却忘了重新生成头文件，在这里会报出来"""
+    """头文件与 params.py 一致。修改参数后未重新生成头文件时，本测试失败"""
     assert export_c.OUT.read_text(encoding='utf-8') == export_c.text()
 
 
-@pytest.mark.parametrize('kw', [dict(days=5, skip=1), dict(days=4, skip=1, summer=True)], ids=['冬天', '夏天'])
+@pytest.mark.parametrize('kw', [dict(days=5, skip=1), dict(days=4, skip=1, summer=True)], ids=['冬季', '夏季'])
 def test_same_as_python(kw):
-    """从同样的状态出发，每一步的开度几乎一样；报警完全一样；派车最多差一两次一分钟"""
+    """以相同状态为起点，逐步开度差值小于 0.001，报警完全一致，派车决策最多 2 次不一致"""
     g = shadow([1, 2], **kw)
     assert g['u'].max() < 1e-3 and g['b'] < 2e-3 and g['bc'] < 0.05
     assert g['alarm'] == 0 and g['go'] <= 2 and g['trips'] > 5
 
 
 def test_c_controls_the_house():
-    """由 C 版控制大棚，读数按寄存器取整，结果和 Python 版差不多"""
+    """由 C 版执行闭环控制、读数按寄存器精度取整时，各项指标与 Python 版接近"""
     a, b = run([3, 4], days=5, fix='joint'), run([3, 4], days=5, control=CControl, fix=CCar)
     assert np.abs(b['heat'] / a['heat'] - 1).max() < 0.01
     assert np.abs(b['over'] - a['over']).max() < 1 and np.abs(b['visits'] - a['visits']).max() < 0.7
 
 
-# ---- 下面这些情况只有真的控制器才会遇到 ----
+# ---- 以下为实际控制器特有的工况 ----
 @pytest.fixture
 def loop():
     q = Loop(Plant(8, days=4, faults=False))
@@ -48,11 +48,11 @@ def loop():
 
 
 def test_unreadable_zone_keeps_its_devices(loop):
-    """2 区断线 3 小时：它的设备保持原来的开度，其他区照常调；重新接上以后不误报警，照样控制"""
+    """2 区通信中断 3 小时：该区设备保持原开度，其他分区正常调节；通信恢复后无误报警，控制正常"""
     before = loop.m.c['u'][0].copy()
     loop.slaves.mute[2] = 480
     loop.run(180)
-    assert [(t, z) for t, z, _ in loop.events('lost')] == [(302, 2)]     # 连续 3 次读不到才算断线
+    assert [(t, z) for t, z, _ in loop.events('lost')] == [(302, 2)]     # 连续 3 次读取失败判定为通信中断
     u = loop.m.c['u'][0]
     assert np.array_equal(u[1], before[1]) and np.abs(u[[0, 2, 3], HEAT] - before[[0, 2, 3], HEAT]).min() > 0.01
     rh = loop.run(240)
@@ -61,7 +61,7 @@ def test_unreadable_zone_keeps_its_devices(loop):
 
 
 def test_saved_state_survives_power_loss(loop):
-    """掉电 3 小时：设定值、读偏、模型系数都还在；把握变小了；重新开始以后不误报警"""
+    """掉电 3 小时：设定值、偏差估计和模型系数均保留，估计的方差相应增大；恢复运行后无误报警"""
     m = loop.m
     m.c['plan'][0, 0], m.k['b'] = (0, 17, 82), [0.5, -0.5, 1, 0]
     m.c['manual'][0, 3, 6], m.c['until'][0, 3, 6] = 0, loop.p.t + 1000
@@ -70,7 +70,7 @@ def test_saved_state_survives_power_loss(loop):
     L.gh_ctrl_save(ptr(m.c), ptr(s[0]))
     L.gh_check_save(ptr(m.k), ptr(s[1]))
     old = m.c.copy(), m.k.copy()
-    for _ in range(180):                                                 # 控制器停了，设备保持原来的开度
+    for _ in range(180):                                                 # 控制器停止运行，设备保持原开度
         loop.p.step(loop.slaves.u)
     m.c[:], m.k[:] = np.zeros(1, CTRL), np.zeros(1, CHECK)
     assert L.gh_ctrl_load(ptr(m.c), ptr(s[0])) and L.gh_check_load(ptr(m.k), ptr(s[1]))
@@ -86,7 +86,7 @@ def test_saved_state_survives_power_loss(loop):
 
 @pytest.mark.parametrize('bad', [('version', 9), ('slots', 0), ('slots', 7), ('I', np.nan), ('b', np.nan), ('C', np.inf)])
 def test_broken_saved_state_is_refused(loop, bad):
-    """Flash 里的数据坏了就不用，已有的状态一点不变"""
+    """Flash 数据损坏时拒绝加载，当前状态不变"""
     for part, save, load, form in ((loop.m.c, L.gh_ctrl_save, L.gh_ctrl_load, CTRL_SAVED), (loop.m.k, L.gh_check_save, L.gh_check_load, CHECK_SAVED)):
         if bad[0] in form.names:
             s, before = np.zeros(1, form), part.tobytes()
@@ -97,7 +97,7 @@ def test_broken_saved_state_is_refused(loop, bad):
 
 
 def test_manual_and_back_without_a_jump(loop):
-    """手动时听手动的，每一种设备都行；交还自动以后，加热从手动值慢慢变，不会突然跳"""
+    """手动模式下各类设备均执行手动开度；恢复自动控制后，加热开度由手动值平滑过渡，无跳变"""
     c = loop.m.c
     for d in range(8):
         c['manual'][0, 0, d] = 0.6
@@ -112,7 +112,7 @@ def test_manual_and_back_without_a_jump(loop):
 
 
 def test_missed_minutes(loop):
-    """控制器漏了几分钟：按几分钟补算，不误报警，照样控制得住"""
+    """控制周期缺失数分钟：按实际间隔补算，无误报警，控制正常"""
     for _ in range(100):
         loop.run(1)
         loop.p.step(loop.slaves.u)
@@ -121,7 +121,7 @@ def test_missed_minutes(loop):
 
 
 def test_plan_follows_the_clock():
-    """白天 18 ℃、夜里 14 ℃：到点就换，第一段之前用昨天最后一段的；湿度一直管得住"""
+    """白天 18 ℃、夜间 14 ℃：按时切换，首个时段之前沿用前一日最后一个时段；湿度始终满足要求"""
     q = Loop(Plant(8, days=4, faults=False))
     q.m.c['plan'][0, :2], q.m.c['slots'] = [(420, 18, 84), (1140, 14, 84)], 2
     seen, T = [], []
@@ -143,7 +143,7 @@ def test_wrong_plan(plan):
 
 
 def test_manual_ends_on_time(loop):
-    """手动 30 分钟，到点交还自动；不限时的一直手动；这个区断着线也照样到点"""
+    """手动 30 分钟，到期恢复自动控制；不限时的保持手动；分区通信中断不影响到期"""
     c, t = loop.m.c, loop.p.t
     c['manual'][0, :, 6], c['until'][0, 0, 6], c['until'][0, 1, 6] = 1, t + 30, t + 30
     loop.slaves.mute[2] = t + 60
@@ -155,7 +155,7 @@ def test_manual_ends_on_time(loop):
 
 
 def test_timer_after_the_clock_went_back(loop):
-    """时间往回走了：剩下的时间比一天还长，不能让设备一直手动下去"""
+    """时间回退导致剩余时间超过一天时，恢复自动控制，避免设备长期处于手动模式"""
     c = loop.m.c
     c['manual'][0, 0, 0], c['until'][0, 0, 0] = 1, loop.p.t + 5000
     loop.run(1)
@@ -163,7 +163,7 @@ def test_timer_after_the_clock_went_back(loop):
 
 
 def test_guard_overrules_the_hand(loop):
-    """手动把加热开满、风机和侧窗关死：到 35 ℃ 保护动作，降到 33 ℃ 以下放手，不会一直热下去"""
+    """手动将加热全开、风机和侧窗全关：达到 35 ℃ 时安全保护动作，降至 33 ℃ 以下时解除，温度不会持续上升"""
     c = loop.m.c
     c['manual'][0][:, [0, 1, 2]] = 1, 0, 0
     T, on = [], []
@@ -182,7 +182,7 @@ def test_guard_overrules_the_hand(loop):
 
 
 def test_broken_sensor_follows_its_neighbour(loop):
-    """2 区的传感器坏了，但设备还听使唤：先保持原样，半小时后跟着旁边的区走；这时手动照样管用"""
+    """2 区传感器故障但设备仍可控：先保持原开度，30 分钟后跟随相邻分区；期间手动控制仍有效"""
     c, p, look = loop.m.c, loop.p, loop.p.look
 
     def broken():
@@ -204,7 +204,7 @@ def test_broken_sensor_follows_its_neighbour(loop):
 
 @pytest.mark.parametrize('bad', [dict(T=-40), dict(RH=0), dict(CO2=0), dict(T=0, RH=0, CO2=0, soil=0), dict(T=-0.01, RH=655.35, CO2=6553.5, soil=655.35), dict(T=np.nan)])
 def test_impossible_readings_count_as_lost(loop, bad):
-    """传感器坏了，读数超出量程：当作没读到，设备保持原样，不拿错的数去控制"""
+    """传感器故障导致读数超出量程：按读取失败处理，不参与控制，设备保持原开度"""
     r = np.array([(16, 84, 800, 75)], SAMPLE['zone'].base)
     assert L.gh_sane(ptr(r))
     for k, v in bad.items():
@@ -214,7 +214,7 @@ def test_impossible_readings_count_as_lost(loop, bad):
 
 @pytest.mark.parametrize('t', [2000, 10])
 def test_clock_jumps(loop, t):
-    """时间突然往前跳一大截，或者倒退（换了一次仿真）：模型重新开始，不误报警，也不会算出不正常的数"""
+    """时间大幅前跳或回退（仿真重新启动）：模型重新初始化，无误报警，计算结果保持有限"""
     loop.p.t = t
     loop.run(200)
     k = loop.m.k[0]
@@ -223,7 +223,7 @@ def test_clock_jumps(loop, t):
 
 
 def test_learned_is_dropped_when_time_goes_back(loop):
-    """时间往回走，说明仿真重新开始，换了一座大棚：学到的读偏作废，人改过的设定还在"""
+    """时间回退表明仿真已重新启动：偏差估计清零，用户修改的设定值保留"""
     k, c = loop.m.k, loop.m.c
     k['b'][0], c['plan'][0, 0] = 3, (0, 16.1, 80)
     loop.run(1)
@@ -234,7 +234,7 @@ def test_learned_is_dropped_when_time_goes_back(loop):
 
 
 def test_car_that_never_answers():
-    """派出去的车一直没有结果：40 分钟后放弃，隔一刻钟再派，不会卡死；车不在线就不派"""
+    """派车后始终无结果：40 分钟后判定超时，间隔 15 分钟再次派车，调度不会停滞；小车离线时不派车"""
     q = Loop(Plant(8, days=4, faults=False))
     q.p.car.go = lambda *a: None
     q.run(400)
@@ -245,7 +245,7 @@ def test_car_that_never_answers():
 
 
 def test_asked_zone_is_visited_first(loop):
-    """有人要求去看 4 区：下一趟就去 4 区，看完就不再惦记"""
+    """用户请求校准 4 区：下一次派车即前往 4 区，完成后清除该请求"""
     loop.log.clear()
     loop.m.k['asked'] = 0b1000
     loop.run(15)
@@ -255,13 +255,13 @@ def test_asked_zone_is_visited_first(loop):
 # ---- Modbus 帧 ----
 @pytest.mark.parametrize('body,crc', [('01030000000A', 'C5CD'), ('1103006B0003', '7687'), ('313233343536373839', '374B')])
 def test_crc_known_values(body, crc):
-    """和公开的例子对：前两个是 Modbus 说明里常用的请求，最后一个是 CRC-16/MODBUS 的标准检验值"""
+    """与公开算例对照：前两个为 Modbus 资料中的常用请求，最后一个为 CRC-16/MODBUS 的标准校验值"""
     b = bytes.fromhex(body)
     assert L.mb_crc16(b, len(b)).to_bytes(2, 'little').hex().upper() == crc
 
 
 def test_parse_refuses_wrong_answers():
-    """回应太短、CRC 不对、地址或功能码不对、长度不对，都不能当成读到了数"""
+    """响应过短、CRC 错误、地址或功能码不符、长度不符时，均不视为有效读数"""
     def seal(h):
         b = bytes.fromhex(h)
         return b + L.mb_crc16(b, len(b)).to_bytes(2, 'little')

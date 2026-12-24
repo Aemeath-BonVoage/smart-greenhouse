@@ -1,6 +1,6 @@
-"""电脑版控制器：照固件的顺序读 5 个从站、核对、控制、写回 4 个区。算法、Modbus、消息都用烧进 ESP32 的那份 C 代码。
+"""电脑端控制器：按固件的执行顺序读取 5 个从站，经校准、控制计算后写入 4 个分区。算法、Modbus 和消息均使用固件的 C 代码。
 
-测试靠它跑闭环；也用它给演示准备往前一周的历史，见 history。
+用于闭环测试，并为演示生成此前一周的历史数据，见 history。
 """
 import ctypes as ct
 import numpy as np
@@ -11,7 +11,7 @@ from plant import Plant, Slaves, tidy, today
 
 
 class Master:
-    """ask：把请求的字节送出去，返回回应的字节，没有回应就返回空的"""
+    """Modbus 主站与控制器。ask：发送请求帧并返回响应帧，无响应时返回空字节串"""
     def __init__(self, ask):
         self.L, self.ask, self.miss = ccore.lib(), ask, np.zeros(Z, int)
         self.c, self.k, self.s, self.e = np.zeros(1, CTRL), np.zeros(1, CHECK), np.zeros(1, SAMPLE), np.zeros(1, EVENTS)
@@ -20,7 +20,7 @@ class Master:
         self.L.gh_check_init(ptr(self.k))
 
     def read(self, a, n, fc=4, reg=0):
-        """返回（结果码，寄存器）"""
+        """返回（结果码，寄存器值）"""
         f, v = (ct.c_uint8 * 64)(), (ct.c_uint16 * 16)()
         r = self.ask(bytes(f[:self.L.mb_read(f, a, fc, reg, n)]))
         return self.L.mb_parse_read(r, len(r), a, fc, n, v), v[:n]
@@ -31,7 +31,7 @@ class Master:
         return self.L.mb_parse_write(r, len(r), a, reg, n)
 
     def minute(self, result=None, car=True):
-        """算一分钟，返回时间。result：小车刚发回来的结果"""
+        """执行一个控制周期（1 min），返回时间。result：新到的巡检小车测量结果"""
         def signed(x):
             return x - 65536 if x > 32767 else x
         code, w = self.read(5, 5)
@@ -44,7 +44,7 @@ class Master:
             ok = code == 0 and self.L.gh_sane(ptr(r))
             self.miss[z] = 0 if ok else self.miss[z] + 1
             s['heard'] |= (code == 0) << z
-            if ok:                                                       # 读不到就留着上一次的读数
+            if ok:                                                       # 读取失败时保留上一次的读数
                 s['zone'][z] = r[0]
                 s['ok'] |= 1 << z
         r = np.zeros(1, RESULT)
@@ -59,18 +59,18 @@ class Master:
 
     @property
     def lost(self):
-        """连续 3 次读不到的区，按位"""
+        """连续 3 次读取失败的分区，按位"""
         return int(((self.miss >= 3) << np.arange(Z)).sum())
 
 
 class Loop:
-    """大棚和控制器直接连在一起，不经过网络，一分钟一分钟地走。发出来的消息都在 log 里：[(时间, 主题, 内容)…]"""
+    """被控对象与控制器直接相连的闭环，不经过网络，按分钟推进。发出的消息存入 log：[(时间, 主题, 内容)…]"""
     def __init__(self, plant):
         self.p, self.slaves, self.result, self.say, self.log = plant, Slaves(plant), None, Say(), []
         self.m = Master(self.slaves.feed)
 
     def run(self, minutes, car=True, watch=None):
-        """走这么多分钟，返回真值的湿度，形状 (minutes, 4)。watch：每分钟算完、大棚还没动的时候调用一次"""
+        """运行 minutes 分钟，返回湿度真值，形状 (minutes, 4)。watch：每分钟控制计算完成后、被控对象更新前调用"""
         out, m = [], self.m
         for _ in range(minutes):
             was = m.lost
@@ -88,32 +88,33 @@ class Loop:
         return np.array(out)
 
     def state(self):
-        """这一分钟的 state"""
+        """返回当前分钟的 state 消息"""
         m, now = self.m, np.zeros(1, MINUTE)
         m.L.gh_minute_of(ptr(now), ptr(m.c), ptr(m.f), ptr(m.s), m.lost)
         m.L.gh_tell_state(self.say.f, None, b'state', ptr(now))
         return self.say.take()[-1][1]
 
     def events(self, kind):
-        """某一种事件：[(时间, 区, 内容)…]"""
+        """返回指定类型的事件：[(时间, 分区, 内容)…]"""
         return [(t, d['zone'], d) for t, topic, d in self.log if topic == 'event' and d['type'] == kind]
 
     def goals(self):
-        """派车：[(时间, 去哪个区)…]，0 是回充电点"""
+        """返回派车记录：[(时间, 目标分区)…]，0 表示返回充电点"""
         return [(t, d['zone']) for t, topic, d in self.log if topic == 'car/goal']
 
 
-# 历史里安排的几件事：(往前第几天, 几点几分, 哪一种, 几区, 多少分钟, 读偏多少)。0 是今天
+# 历史数据中预设的事件：(距今天数, 当日第几分钟, 类型, 分区, 持续分钟数, 偏差突变量)，距今天数为 0 表示今天
 STORY = [(6, 10 * 60 + 20, 'door', 1, 40, 0), (5, 14 * 60 + 5, 'splash', 4, 25, 0), (4, 9 * 60 + 30, 'jump', 3, 0, 6), (3, 20 * 60 + 10, 'mute', 2, 25, 0),
          (2, 13 * 60, 'door', 1, 30, 0), (1, 16 * 60 + 40, 'splash', 2, 20, 0)]
-MINE = [(420, 18.0, 84.0), (1140, 14.5, 84.0)]                           # 演示用的设定计划：白天 18 ℃，夜里 14.5 ℃
+MINE = [(420, 18.0, 84.0), (1140, 14.5, 84.0)]                           # 演示用的设定计划：白天 18 ℃，夜间 14.5 ℃
 
 
 def history(seed=7, days=7, until=8 * 60, today=today(), summer=False, story=STORY):
-    """往前 days 天到今天 until 分钟，由电脑版控制器管着。返回：
+    """生成 days 天前至今天第 until 分钟的历史数据，由电脑端控制器执行控制。返回：
 
-    plant 是走到这一刻的大棚；said 是这段时间发过的消息 [(主题, 内容)…]；learned 是控制器存下来的设定和读偏，可以直接放进 ESP32 的 Flash；
-    car 是小车走过的地方 [(时间, 位置, 速度, 在干什么, 几区, 任务编号)…]，动的时候每 6 秒一条
+    plant 为运行至该时刻的被控对象，u 为设备开度；said 为期间发出的消息 [(主题, 内容)…]；
+    learned 为控制器保存的设定值和偏差估计，可直接写入 ESP32 的 Flash；
+    car 为小车轨迹 [(时间, 位置, 速度, 状态, 分区, 任务编号)…]，行驶时每 6 s 一条
     """
     q = Loop(Plant(seed, days=days + 21, summer=summer, faults=False, base=today - days * DAY))
     for k, slot in enumerate(MINE):

@@ -1,10 +1,10 @@
-"""大棚和小车的仿真程序：在 Modbus 总线上扮演全部从站，在 MQTT 上扮演小车。接口见 docs/protocol.md。
+"""大棚与巡检小车的仿真程序：在 Modbus 总线上模拟全部从站，在 MQTT 上模拟小车。接口见 docs/protocol.md。
 
-    python plant.py                       每秒走一个仿真分钟
-    python plant.py --speed 0.5 --seed 7  慢一半，换一组天气和故障
+    python plant.py                       每秒推进 1 个仿真分钟
+    python plant.py --speed 0.5 --seed 7  仿真速度减半，更换气象和故障序列
     python plant.py --help                全部选项
 
-每一分钟都等控制器把开度写回来才往前走，所以同一个种子每次结果一样。控制器停了也不会一直等，等满 WAIT 秒就按原来的开度继续。
+每个仿真分钟均等待控制器写回开度后再推进，因此相同种子的结果可复现。控制器无响应时最多等待 WAIT 秒，随后按原开度继续。
 """
 import argparse
 import json
@@ -12,6 +12,7 @@ import os
 import pickle
 import queue
 import socket
+import threading
 import time
 from datetime import date
 import numpy as np
@@ -21,29 +22,29 @@ from house import House, hs, ppm
 from sensors import Sensors
 from sim import draw
 
-WAIT = 3.0                                                               # 最多等控制器多少秒
-METERS = CAR_SPEED * 60                                                  # 小车一分钟走多远 m
+WAIT = 3.0                                                               # 等待控制器的最长时间 s
+METERS = CAR_SPEED * 60                                                  # 小车每分钟的行驶距离 m
 
 
 class Cart:
-    """自主巡检小车：在地面的过道上来回走，没有导轨。开到测点停 3 分钟，测这个区的湿度和 CO2。
+    """自主巡检小车：沿地面过道行驶，无导轨；到达测点后停留 3 min，测量该分区的湿度和 CO2。
 
-    走法和 car.py 一样，只是位置连续，网页靠它画动画。路上有人挡着就停下来等，用的是每趟多留的那 1 分钟。
+    调度与 car.py 一致，但位置连续变化，供网页端绘制动画。途中遇人停车避让，占用每次行程预留的 1 min。
     """
     def __init__(self, own, jitter, seed=0, base=0):
         self.own, self.jitter, self.rng, self.base = own, jitter, np.random.default_rng(seed), base
-        self.legs, self.job, self.past = [], None, []                    # 行程、正在做的任务、最近 3 分钟各区的真值
-        self.end = 0.0, 'dock'                                           # 行程走完以后停在哪里，在干什么
+        self.legs, self.job, self.past = [], None, []                    # 行程、当前任务、最近 3 min 各分区的真值
+        self.end = 0.0, 'dock'                                           # 行程结束后的位置和状态
 
     def at(self, t):
-        """t 时刻（仿真分钟，可以是小数）的位置 m、速度 m/s、状态"""
+        """t 时刻（仿真分钟，可为小数）的位置 m、速度 m/s 和状态"""
         for a, b, x0, x1, what in self.legs:
             if t < b:
                 return x0 + (x1 - x0) * max(0.0, t - a) / (b - a), (x1 - x0) / (b - a) / 60, what
         return self.end[0], 0.0, self.end[1]
 
     def go(self, t, zone, id=0):
-        """t 时刻出发去 zone 区（1～4），0 表示回充电点"""
+        """于 t 时刻出发前往 zone 区（1～4），0 表示返回充电点"""
         x, self.legs = self.at(t)[0], []
         to = ZONE_X[zone - 1] if zone else 0.0
         drive, what = abs(to - x) / METERS, 'drive' if zone else 'back'
@@ -54,7 +55,7 @@ class Cart:
                 self.legs.append((a, b, x0, x1, what))
         stop, late = self.rng.uniform(0.2, 0.8), self.rng.uniform(0.2, 0.7) * (self.rng.uniform() < 0.3) * (drive > 0.3)
         leg(t + stop * drive, x + stop * (to - x), what)
-        leg(t + stop * drive + late, x + stop * (to - x), 'wait')        # 路上有人，等他走开
+        leg(t + stop * drive + late, x + stop * (to - x), 'wait')        # 停车避让
         leg(t + drive + late, to, what)
         self.job, self.end = None, (0.0, 'dock')
         if zone:
@@ -64,7 +65,7 @@ class Cart:
             self.job, self.end = dict(id=id, zone=zone, done=done), (to, 'idle')
 
     def minute(self, t, truth):
-        """大棚走到了 t：记下真值；刚好测完就返回结果，否则返回 None"""
+        """大棚推进至 t：记录真值；测量完成时返回结果，否则返回 None"""
         self.past = (self.past + [truth])[-STOP_MIN:]
         if not self.job or t < self.job['done']:
             return None
@@ -75,16 +76,16 @@ class Cart:
 
 
 class Plant:
-    """一座大棚、四套固定传感器和一辆小车，一分钟一步。同一个种子、同样的开度，和 sim.run 算出来的一样。
+    """一座大棚、四套固定传感器和一辆小车，步长 1 min。种子和开度相同时，结果与 sim.run 一致。
 
-    控制器只看得到 read（读数）和小车的结果。truth（真值）只用来画对比图。base 是从哪一天的 0 点开始，时间 t 从它算起。
+    控制器只能获取 read（读数）和小车的测量结果。truth（真值）仅用于绘制对比图。base 为起始日 0 点对应的分钟数，时间 t 由此起算。
     """
     def __init__(self, seed=1, days=60, summer=False, wide=1.0, day_err=0.0, faults=True, base=0):
         d = draw([seed], days, summer=summer, wide=wide)
         self.n, self.t, self.base, self.To, self.Ho, self.G = days * DAY, base, base, d['To'], d['Ho'], d['G']
         self.house, self.sensors = House((1, Z), **d['house'], summer=summer, day_err=day_err), Sensors(d['noise'], d['fault'] if faults else None)
         self.car, self.shift = Cart(d['own'][0], d['jitter'][:, :, 0], seed, base), np.zeros(Z)
-        self.events = []                                                 # 开门、洒水：（哪一种，几区，从什么时候，到什么时候）
+        self.events = []                                                 # 开门、洒水扰动：（类型，分区，起始时刻，结束时刻）
         if faults:
             for kind, long in (('door', 60), ('splash', 20)):
                 z, t = d[kind]
@@ -93,11 +94,11 @@ class Plant:
 
     @property
     def i(self):
-        """从开始到现在走了几分钟，天气和故障都按它取"""
+        """自仿真开始经过的分钟数，用于索引气象和故障序列"""
         return self.t - self.base
 
     def look(self):
-        """记下现在的读数和真值，返回小车的结果（没有就是 None）"""
+        """更新当前的读数和真值，返回小车的测量结果（无结果时为 None）"""
         i, s = self.i % self.n, self.sensors.read(self.i, self.house)
         self.read = dict(T=s['yT'][0], RH=s['y'][0] + self.shift, CO2=s['yC'][0], soil=s['soil'][0])
         self.truth = dict(T=self.house.T[0], RH=s['rh'][0], CO2=s['C'][0], soil=100 * self.house.W[0] / SOIL)
@@ -105,11 +106,11 @@ class Plant:
         return self.car.minute(self.t, np.stack([self.truth[k] for k in ('T', 'RH', 'CO2')]))
 
     def told(self):
-        """这一分钟的 truth"""
+        """本分钟的 truth 消息"""
         return dict(t=self.t, zones=[tidy({k: v[z] for k, v in self.truth.items()}) for z in range(Z)])
 
     def step(self, u):
-        """设备按 u（4 个区 × 8 种，0～1）开一分钟，时间加 1，返回小车的结果"""
+        """设备以开度 u（4 个分区 × 8 种设备，0～1）运行 1 min，时间加 1，返回小车的测量结果"""
         i, extra = self.i % self.n, dict(door=np.zeros((1, Z)), splash=np.zeros((1, Z)))
         for kind, z, a, b in self.events:
             if a <= self.t < b:
@@ -120,7 +121,7 @@ class Plant:
         return self.look()
 
     def play(self, kind, zone, minutes=0, value=0):
-        """演示用：有人开门 door、洒水 splash，湿度传感器突然读偏 jump"""
+        """注入扰动，用于演示：开门 door、洒水 splash、湿度传感器偏差突变 jump"""
         if kind == 'jump':
             self.shift[zone - 1] += value
         else:
@@ -128,12 +129,12 @@ class Plant:
 
 
 def today():
-    """今天 0 点是 1970 年以来的第几分钟"""
+    """当日 0 点自 1970 年起算的分钟数"""
     return (date.today() - date(1970, 1, 1)).days * DAY
 
 
 def warm(plant, until):
-    """ESP32 接手之前，先由 Python 版控制器照看 until 分钟，这样演示不用从第一天半夜看起"""
+    """ESP32 接管前，由 Python 版控制器运行 until 分钟，使演示从已受控的状态开始"""
     c = Controller((1, Z))
     while plant.i < until:
         i, r = plant.i % plant.n, plant.read
@@ -152,25 +153,25 @@ def crc16(b):
 
 
 def words(*v):
-    """一串数变成寄存器的字节，高字节在前。超出范围的取边上的值，负数用补码"""
+    """将数值编码为寄存器字节，高字节在前。超出范围时限幅；以 (x,) 传入的数为有符号数，用补码表示"""
     return b''.join((int(np.clip(np.round(x), -32768 if signed else 0, 32767 if signed else 65535)) & 0xFFFF).to_bytes(2, 'big')
                     for x, signed in ((x, False) if np.isscalar(x) else (x[0], True) for x in v))
 
 
 class Slaves:
-    """从站 1～4 是四个区，5 是室外气象站。feed 收字节，返回要回的字节。
+    """Modbus 从站：1～4 对应四个分区，5 为室外气象站。feed 接收字节流，返回响应字节。
 
-    串口没有“一条消息”的边界：不完整就先存着；CRC 不对就往后挪一个字节重新找，不回应，和真设备一样。
+    串口字节流没有报文边界：报文不完整时先缓存；CRC 校验失败时后移一个字节重新同步，不作响应，与实际设备一致。
     """
     def __init__(self, plant):
         self.plant, self.buf, self.u = plant, b'', np.zeros((Z, 8))
-        self.wrote, self.mute = set(), {}                                # 这一分钟哪些区写过开度；哪些从站装作断线，到什么时候
+        self.wrote, self.mute = set(), {}                                # 本分钟已写入开度的分区；模拟通信中断的从站及其截止时刻
 
     def silent(self, a):
         return self.mute.get(a, 0) > self.plant.t
 
     def ready(self):
-        """能回应的区是不是都写过开度了"""
+        """可响应的分区是否均已写入开度"""
         return all(z in self.wrote or self.silent(z) for z in range(1, Z + 1))
 
     def feed(self, data):
@@ -197,7 +198,7 @@ class Slaves:
         return words((r['T'] * 100,), min(r['RH'], 100) * 100, r['CO2'] * 10, r['soil'] * 100)
 
     def answer(self, a, fc, reg, n, body):
-        def refuse(code):                                                # 01 功能码不支持，02 地址不对，03 数值不对
+        def refuse(code):                                                # Modbus 异常码：01 非法功能，02 非法数据地址，03 非法数据值
             return bytes([fc | 0x80, code])
         if fc == 0x04:
             have = self.inputs(a)
@@ -219,21 +220,21 @@ class Slaves:
         return bytes([fc, reg >> 8, reg & 0xFF, n >> 8, n & 0xFF])
 
 
-# ---- 连起来 ----
+# ---- 通信与主循环 ----
 class Line:
-    """QEMU 把 ESP32 的串口 1 接到本机的 TCP 端口，这里连上去。断了就隔一秒重连"""
+    """QEMU 将 ESP32 的串口 1 映射到本机 TCP 端口，此处作为客户端连接，断开后每秒重连"""
     def __init__(self, host, port):
         self.at, self.s, self.next = (host, port), None, 0.0
 
     def swap(self, slaves, wait):
-        """等最多 wait 秒：收到请求就让从站回应"""
+        """最多等待 wait 秒，收到请求后由从站响应"""
         if not self.s:
             if time.monotonic() < self.next:
                 return time.sleep(min(wait, 0.05))
             try:
                 self.s = socket.create_connection(self.at, 0.5)
                 self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                print('串口接上了', flush=True)
+                print('串口已连接', flush=True)
             except OSError:
                 self.next = time.monotonic() + 1
                 return
@@ -245,17 +246,17 @@ class Line:
             self.s.sendall(slaves.feed(data))
         except TimeoutError:
             if wait >= 0.02:
-                slaves.buf = b''                                         # 总线静了这么久，剩下的半截不会再来了
+                slaves.buf = b''                                         # 总线静默超时，丢弃不完整的报文
         except OSError:
-            print('串口断了', flush=True)
+            print('串口已断开', flush=True)
             self.s.close()
             self.s, slaves.buf, self.next = None, b'', time.monotonic() + 1
 
 
 class Mqtt:
-    """大棚和小车各连一次 MQTT 服务器：它们本来是两台设备，谁掉线了要分得清。收到的消息放进 inbox，由主循环处理"""
+    """大棚与小车作为两台独立设备分别连接 MQTT 服务器，以便区分各自的在线状态。收到的消息存入 inbox，由主循环处理"""
     def __init__(self, host, port, id='1'):
-        self.inbox, self.root = queue.SimpleQueue(), f'greenhouse/{id}/'
+        self.inbox, self.root, self.met, self.past = queue.SimpleQueue(), f'greenhouse/{id}/', threading.Event(), False
         self.sim, self.car = self.join(host, port, id, 'sim', 'sim'), self.join(host, port, id, 'car', 'car/goal')
 
     def join(self, host, port, id, who, topic):
@@ -264,7 +265,13 @@ class Mqtt:
         if os.getenv('GH_MQTT_USER'):
             c.username_pw_set(os.environ['GH_MQTT_USER'], os.getenv('GH_MQTT_PASSWORD'))
         c.will_set(online, '0', 1, True)
-        c.on_connect = lambda c, *a: (c.subscribe(self.root + topic, 1), c.publish(online, '1', 1, True))
+
+        def hello(c, *_):
+            c.subscribe(self.root + topic, 1)
+            c.publish(online, '2' if self.past and who == 'sim' else '1', 1, True)
+            if who == 'sim':
+                self.met.set()
+        c.on_connect = hello
         c.on_message = lambda c, _, m: self.inbox.put((m.topic.removeprefix(self.root), m.payload))
         c.max_inflight_messages_set(500)
         c.connect_async(host, port, 15)
@@ -275,32 +282,36 @@ class Mqtt:
         who = self.car if topic.startswith('car/') else self.sim
         who.publish(self.root + topic, json.dumps(data, ensure_ascii=False, separators=(',', ':')), qos)
 
-
     def replay(self, said):
-        """把以前的消息一口气发出去，等服务器都收下了才返回"""
+        """连接后依次发送历史消息，待服务器确认后返回。发送期间 online/sim 置为 2，后端据此不推送历史报警"""
+        self.met.wait()
+        self.past = True
+        self.sim.publish(self.root + 'online/sim', '2', 1, True)
         for topic, data in said:
             last = self.sim.publish(self.root + topic, json.dumps(data, ensure_ascii=False, separators=(',', ':')), 1)
+        self.past = False
+        self.sim.publish(self.root + 'online/sim', '1', 1, True)
         last.wait_for_publish(60)
 
 
 def tidy(d):
-    """数字留两位小数，数组变成列表"""
+    """浮点数保留两位小数，整数和字符串保持不变"""
     return {k: v if isinstance(v, (int, str)) else round(float(v), 2) for k, v in d.items()}
 
 
 class World:
-    """主循环：大棚、串口、MQTT。speed 是一秒走几个仿真分钟，0 是暂停"""
+    """主循环：大棚、串口、MQTT。speed 为仿真速度，即每秒推进的仿真分钟数，0 表示暂停"""
     def __init__(self, plant, line, bus, speed=1.0):
         self.plant, self.line, self.bus, self.speed = plant, line, bus, speed
         self.slaves, self.since, self.sent = Slaves(plant), time.monotonic(), 0.0
 
     def handle(self, topic, raw):
-        """处理一条 MQTT 消息。内容不对就不理它，不能让一条坏消息把仿真弄停"""
+        """处理一条 MQTT 消息。格式错误的消息仅记录并忽略，不影响仿真运行"""
         try:
             m = json.loads(raw)
             kind, zone = m.get('type'), int(m.get('zone', 0))
             if topic == 'car/goal' and 0 <= zone <= Z:
-                self.plant.car.go(max(int(m['t']), self.plant.t - 2), zone, int(m['id']))        # 消息在路上耽误一会儿不要紧，按派车的时刻算
+                self.plant.car.go(max(int(m['t']), self.plant.t - 2), zone, int(m['id']))        # 按派车时刻起算，最多补偿 2 min 的传输延迟
             elif topic == 'sim' and kind == 'speed':
                 self.speed = float(np.clip(m['value'], 0, 60))
             elif topic == 'sim' and 1 <= zone <= Z and kind in ('door', 'splash', 'jump', 'mute'):
@@ -313,10 +324,10 @@ class World:
             else:
                 raise ValueError
         except (ValueError, TypeError, KeyError, AttributeError):
-            print('看不懂的消息', topic, raw[:200], flush=True)
+            print('无法解析的消息', topic, raw[:200], flush=True)
 
     def tick(self):
-        """走一分钟，把小车的结果和真值发出去"""
+        """推进 1 min，发布小车的测量结果和真值"""
         p = self.plant
         result = p.step(self.slaves.u)
         self.slaves.wrote.clear()
@@ -341,16 +352,16 @@ class World:
 
 
 if __name__ == '__main__':
-    a = argparse.ArgumentParser(description='大棚和小车的仿真程序')
-    a.add_argument('--seed', type=int, default=1, help='换一个数，天气、作物、故障都不同')
-    a.add_argument('--speed', type=float, default=1, help='一秒走几个仿真分钟')
-    a.add_argument('--days', type=int, default=60, help='准备多少天的天气，走完了从头再来')
-    a.add_argument('--summer', action='store_true', help='夏天')
-    a.add_argument('--start', type=int, default=DAY + 480, help='先由电脑照看多少分钟，再从今天的这个钟点交给 ESP32，默认一天零 8 小时')
-    a.add_argument('--id', default='1', help='棚号，要和 ESP32 里的一样')
-    a.add_argument('--resume', help='接着 pc.history 算好的历史往下走，先把历史发给后端')
-    a.add_argument('--serial', default='127.0.0.1:5020', help='ESP32 的串口接在哪个 TCP 端口')
-    a.add_argument('--mqtt', default='127.0.0.1:1883', help='MQTT 服务器')
+    a = argparse.ArgumentParser(description='大棚与巡检小车的仿真程序')
+    a.add_argument('--seed', type=int, default=1, help='随机种子，决定气象、作物和故障')
+    a.add_argument('--speed', type=float, default=1, help='仿真速度，即每秒推进的仿真分钟数')
+    a.add_argument('--days', type=int, default=60, help='气象序列的天数，用尽后循环使用')
+    a.add_argument('--summer', action='store_true', help='夏季工况')
+    a.add_argument('--start', type=int, default=DAY + 480, help='由 Python 版控制器预先运行的分钟数，结束时刻即当日交由 ESP32 接管的时刻，默认 1 天 8 小时')
+    a.add_argument('--id', default='1', help='棚号，须与 ESP32 中的一致')
+    a.add_argument('--resume', help='从 pc.history 生成的历史文件继续仿真，并先将历史数据发送至后端')
+    a.add_argument('--serial', default='127.0.0.1:5020', help='ESP32 串口映射的 TCP 地址')
+    a.add_argument('--mqtt', default='127.0.0.1:1883', help='MQTT 服务器地址')
     a = a.parse_args()
     (h1, p1), (h2, p2) = (x.rsplit(':', 1) for x in (a.serial, a.mqtt))
     if a.resume:
@@ -363,8 +374,8 @@ if __name__ == '__main__':
     world = World(plant, Line(h1, int(p1)), Mqtt(h2, int(p2), a.id), a.speed)
     if a.resume:
         world.slaves.u[:] = old['u']
-        world.bus.replay(old['said'])                                    # 发完才接串口，ESP32 才知道现在几点，所以不会插到历史中间
-    print(f'{a.id} 号棚开始了，一秒走 {a.speed:g} 分钟。按 Ctrl+C 停', flush=True)
+        world.bus.replay(old['said'])                                    # 发送完毕后才连接串口。ESP32 由总线获取时间，因此其消息不会插入历史数据
+    print(f'{a.id} 号大棚仿真已启动，每秒推进 {a.speed:g} 个仿真分钟，按 Ctrl+C 停止', flush=True)
     try:
         while True:
             world.once()

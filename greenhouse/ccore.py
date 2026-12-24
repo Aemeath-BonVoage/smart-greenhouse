@@ -1,9 +1,9 @@
-"""把 ESP32 用的 C 控制程序在电脑上编译成动态库，从 Python 里调用，用来和 Python 版比较。
+"""将固件的 C 控制代码编译为电脑端动态库，供 Python 调用，用于与 Python 版对比。
 
-    lib()                 编译并载入，源文件没变就不重新编译
-    Say                   接住 C 程序发出来的消息
-    shadow(...)           同一段数据分别喂给 Python 版和 C 版，返回每一步的差别
-    CControl、CCar        让 C 版真正去控制大棚：run(seeds, control=CControl, fix=CCar)
+    lib()                 编译并加载动态库，源文件未变时不重新编译
+    Say                   接收 C 代码发出的消息
+    shadow(...)           以相同数据驱动 Python 版和 C 版，返回逐步差异
+    CControl、CCar        由 C 版执行闭环控制：run(seeds, control=CControl, fix=CCar)
 """
 import ctypes as ct
 import hashlib
@@ -28,7 +28,7 @@ EXPORT = ('host_sizes host_step gh_ctrl_init gh_check_init gh_ctrl_step gh_check
           'gh_minute_of gh_tell_state gh_tell_events gh_tell_boot gh_tell_update gh_do_command gh_read_result').split()
 VCVARS = Path(r'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat')
 
-# 和 gh_core.h 里的结构体一一对应，全是 4 字节的数，中间没有空隙
+# 与 gh_core.h、gh_msg.h 中的结构体一一对应，成员连续排列，无填充字节
 z4 = (Z,)
 SAMPLE = np.dtype([('t', 'u4'), ('To', 'f4'), ('RHo', 'f4'), ('G', 'f4'),
                    ('zone', [('T', 'f4'), ('RH', 'f4'), ('CO2', 'f4'), ('soil', 'f4')], z4), ('ok', 'u4'), ('heard', 'u4')])
@@ -58,7 +58,7 @@ class Ask(ct.Structure):
 
 
 def compile_core():
-    """返回动态库的路径。Windows 上用 Visual Studio 的 cl，其他系统用 gcc 或 clang"""
+    """返回动态库路径。优先使用 gcc 或 clang，均未安装时使用 Visual Studio 的 cl"""
     src = sorted(CORE.glob('*.c')) + [FW / 'host/host.c']
     key = hashlib.sha256(b''.join(p.read_bytes() for p in src + sorted((CORE / 'include').glob('*.h')))).hexdigest()[:12]
     gcc = shutil.which('gcc') or shutil.which('clang')
@@ -73,7 +73,7 @@ def compile_core():
             cmd = (f'"{VCVARS}" >nul && cl /nologo /O2 /W4 /utf-8 /std:c11 /LD /I"{inc}" {files} /Fe:core.dll /link '
                    + ' '.join(f'/EXPORT:{f}' for f in EXPORT))
         else:
-            raise RuntimeError('没有 C 编译器')
+            raise RuntimeError('未找到 C 编译器')
         r = subprocess.run(cmd, cwd=tmp, shell=True, capture_output=True)
         log = (r.stdout + r.stderr).decode('mbcs' if not gcc else 'utf-8', 'replace')
         if r.returncode:
@@ -84,7 +84,7 @@ def compile_core():
         shutil.copy(Path(tmp) / ('core' if gcc else 'core.dll'), part)
     try:
         part.rename(out)
-    except OSError:                                                       # 别的进程同时也在编译，先放好了
+    except OSError:                                                       # 其他进程已先完成编译
         part.unlink()
     return out
 
@@ -108,7 +108,7 @@ def lib():
         n = np.zeros(10, 'u4')
         _lib.host_sizes(ptr(n))
         want = [d.itemsize for d in (SAMPLE, RESULT, EVENTS, CTRL, CHECK, GFIX, CTRL_SAVED, CHECK_SAVED, MINUTE)] + [ct.sizeof(Ask)]
-        assert n.tolist() == want, f'结构体大小对不上：C {n.tolist()}，Python {want}'
+        assert n.tolist() == want, f'结构体大小不一致：C {n.tolist()}，Python {want}'
     return _lib
 
 
@@ -117,7 +117,7 @@ def ptr(a):
 
 
 class Say:
-    """传给 gh_tell_* 当“发送”用的函数，消息攒在 out 里：[(主题, 内容)…]"""
+    """传给 gh_tell_* 的发送回调，消息依次存入 out：[(主题, 内容)…]"""
     def __init__(self):
         self.out = []
         self.f = ct.CFUNCTYPE(None, ct.c_void_p, ct.c_char_p, ct.c_char_p)(lambda _, topic, text: self.out.append((topic.decode(), json.loads(text))))
@@ -128,7 +128,7 @@ class Say:
 
 
 class Core:
-    """S 套互相独立的 C 控制器"""
+    """S 组相互独立的 C 控制器"""
     def __init__(self, S):
         self.S, self.ctrl, self.check = S, np.zeros(S, CTRL), np.zeros(S, CHECK)
         self.s, self.r, self.has, self.e = np.zeros(S, SAMPLE), np.zeros(S, RESULT), np.zeros(S, 'u4'), np.zeros(S, EVENTS)
@@ -138,7 +138,7 @@ class Core:
         self.hist, self.waiting = np.zeros((3, 2, S, Z)), []
 
     def step(self, i, yT, y, yC, soil, G, To, Ho, digits=False):
-        """算一分钟，返回开度。digits=True 时把读数按 Modbus 寄存器的精度取整，和真正走总线时一样"""
+        """计算一分钟，返回开度。digits=True 时将读数按 Modbus 寄存器的精度取整，与经总线传输时一致"""
         def cut(x, k):
             return np.round(x * k) / k if digits else x
         s, To, Ho = self.s, np.ravel(To), np.ravel(Ho)
@@ -146,7 +146,7 @@ class Core:
         q = s['zone']
         q['T'], q['RH'], q['CO2'], q['soil'] = cut(yT, 100), cut(y, 100), cut(yC, 10), cut(soil, 100)
         self.hist[i % 3] = q['RH'], q['CO2']
-        for k, z, m in self.waiting:                                      # C 版要的是小车自己测的值，从差值折算回去
+        for k, z, m in self.waiting:                                      # C 版的输入为小车测量值，由偏差反算
             rh, co2 = self.hist[:, :, k, z].mean(0) - m
             self.has[k], self.r[k] = 1, (self.check['goal_id'][k], z, i - 2, i, rh, co2)
         lib().host_step(self.S, ptr(self.ctrl), ptr(self.check), ptr(s), ptr(self.r), ptr(self.has), ptr(self.e))
@@ -154,15 +154,15 @@ class Core:
         return self.ctrl['u']
 
     def result(self, k, z, m):
-        """小车测完：最近 3 分钟里，固定传感器比小车多读 m = (湿度，CO2)"""
+        """记录一次小车测量：最近 3 分钟内，固定传感器相对小车的偏差 m = (湿度，CO2)"""
         self.waiting.append((k, z, m))
 
 
 def shadow(seeds, digits=False, **kw):
-    """Python 版照常控制大棚，C 版在旁边从同样的状态出发，用同样的读数算一遍，逐步比较。返回差别：
+    """由 Python 版执行控制，C 版以相同的状态和读数同步计算，逐步比较。返回两者的差异：
 
-    u 是 8 种设备开度的最大差，big 是相差超过 1% 的次数，n 是一共比了多少次；b、bc 是湿度、CO2 读偏估计的最大差；
-    trips 是派车次数，go、alarm 是派车决定、报警不一样的次数，早一分钟或晚一分钟也算一次。
+    u 为 8 种设备开度的最大差值，big 为差值超过 1 % 的次数，n 为比较总次数；b、bc 为湿度、CO2 偏差估计的最大差值；
+    trips 为派车次数，go、alarm 为派车决策、报警不一致的次数，相差一分钟也计入。
     """
     S = len(seeds)
     box = dict(core=Core(S))
@@ -195,7 +195,7 @@ def shadow(seeds, digits=False, **kw):
             gap['trips'] += int((car.sent >= 0).sum())
             gap['go'] += int((np.maximum(core.e['go'], -1) != car.sent).sum())
             gap['alarm'] += int(((core.e['doubt'][:, None] >> np.arange(Z) & 1) != car.alarm).sum())
-            # 大棚只有一座，小车只有一辆：下一步开始前，设备、积分和小车都以 Python 版的为准
+            # 两者共用同一被控对象和小车：进入下一步之前，开度、积分项和小车状态统一取 Python 版的值
             core.ctrl['u'], core.ctrl['light'], core.ctrl['I'] = pu, self.light, np.stack([p.I for p in self.pi], -1)
             new = car.sent >= 0
             k['goal'], k['x'] = car.goal, car.x
@@ -206,11 +206,11 @@ def shadow(seeds, digits=False, **kw):
     return gap
 
 
-_last = None                                                             # 最近建的 CControl，CCar 靠它找到自己的控制器
+_last = None                                                             # 最近创建的 CControl，供 CCar 关联对应的控制器
 
 
 class CControl(Controller):
-    """由 C 版控制大棚。读数按 Modbus 寄存器的精度取整，核对也由 C 版做，要和 CCar 一起用"""
+    """由 C 版执行控制与校准，读数按 Modbus 寄存器的精度取整，须与 CCar 配合使用"""
     def __init__(self, shape, **kw):
         global _last
         super().__init__(shape, **kw)
@@ -228,7 +228,7 @@ class CControl(Controller):
 
 
 class CCar(Car):
-    """听 C 版指挥的小车：只管走和测，去哪里由 C 版定"""
+    """由 C 版调度的小车：仅负责行驶和测量，目标分区由 C 版决定"""
     def __init__(self, shape, own, **kw):
         super().__init__(shape, own)
         _last.car = self
@@ -259,11 +259,11 @@ def job(a):
 
 if __name__ == '__main__':
     from multiprocessing import Pool
-    lib()                                                                 # 先编译好，免得几个进程一起编译
-    jobs = [(name, seeds, digits, kw) for name, kw in (('冬天', {}), ('夏天', dict(summer=True, days=8)))
+    lib()                                                                 # 预先编译，避免多个进程重复编译
+    jobs = [(name, seeds, digits, kw) for name, kw in (('冬季', {}), ('夏季', dict(summer=True, days=8)))
             for digits in (False, True) for seeds in ([100, 101], [102, 103])]
     with Pool(4) as p:
         for (name, seeds, digits, _), g in zip(jobs, p.imap(job, jobs)):
-            print(f"{name} {seeds} {'按寄存器取整' if digits else '不取整'}：开度最大差 {g['u'].max():.4f}（{DEV[int(g['u'].argmax())]}），"
-                  f"{g['n']} 次里相差超过 1% 的 {g['big'].max()} 次；读偏最大差 {g['b']:.5f} %RH；"
-                  f"派车 {g['trips']} 次，决定不一样的 {g['go']} 次；报警不一样 {g['alarm']} 次")
+            print(f"{name} {seeds} {'按寄存器精度取整' if digits else '不取整'}：开度最大差值 {g['u'].max():.4f}（{DEV[int(g['u'].argmax())]}），"
+                  f"{g['n']} 次比较中差值超过 1 % 的 {g['big'].max()} 次；偏差估计最大差值 {g['b']:.5f} %RH；"
+                  f"派车 {g['trips']} 次，决策不一致 {g['go']} 次；报警不一致 {g['alarm']} 次")

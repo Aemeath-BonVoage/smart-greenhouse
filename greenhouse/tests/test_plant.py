@@ -1,4 +1,4 @@
-"""大棚和小车的仿真程序。控制器这一端用 C 里的 Modbus 代码。运行：python -m pytest tests/test_plant.py -q"""
+"""大棚与巡检小车仿真程序的测试，控制器一侧使用 C 语言的 Modbus 代码。运行：python -m pytest tests/test_plant.py -q"""
 import json
 import queue
 import socket
@@ -20,8 +20,8 @@ from pc import Loop, Master
 
 
 def test_same_as_simulation():
-    """经过 Modbus 一分钟一分钟地走，和 sim.run 一次算完的结果一样：同一个种子，都由 C 版控制。
-    只比前两天半：小车的结果只有两位小数，再往后有一趟会早出发一分钟，两边就慢慢错开了"""
+    """种子相同且均由 C 版控制器控制时，经 Modbus 逐分钟推进的结果与 sim.run 一致。
+    仅比较前 2.5 天：小车的测量结果只有两位小数，此后有一次派车提前 1 min，两者逐渐出现差异"""
     loop, n = Loop(Plant(100, days=4)), DAY * 5 // 2
     a = loop.run(n)
     b = run([100], days=4, control=CControl, fix=CCar, keep=True)['log']['RH'][:n, 0]
@@ -30,14 +30,14 @@ def test_same_as_simulation():
 
 
 def test_date_changes_nothing():
-    """从哪一天开始都一样，只是时间多了一截"""
+    """起始日期不影响仿真结果，仅使时间整体平移"""
     a, b = Loop(Plant(3, days=3)), Loop(Plant(3, days=3, base=20811 * DAY))
     assert np.array_equal(a.run(900), b.run(900)) and [(t + 20811 * DAY, z) for t, z in a.goals()] == b.goals()
     assert b.state()['t'] == 20811 * DAY + 899
 
 
 def test_warm_start():
-    """交给 ESP32 之前先走到第 2 天早上 8 点：时间对，棚里已经控制得好好的"""
+    """ESP32 接管前预先运行至第 2 天 8 时：时间正确，温湿度已处于受控状态"""
     p = Plant(1, days=3, base=20000 * DAY)
     warm(p, DAY + 480)
     assert p.t == 20001 * DAY + 480 and np.abs(p.read['RH'] - 84).max() < 2 and np.abs(p.truth['T'] - 16.1).max() < 1
@@ -52,7 +52,7 @@ def bus():
 
 
 def test_registers(bus):
-    """读数、气象站、开度都能读对，写进去的开度能读回来"""
+    """读数、气象站和开度均可正确读取，写入的开度可以读回"""
     p, s, m = bus
     p.t, p.out['T'] = 70000, -3.21
     for z in range(1, 5):
@@ -65,20 +65,20 @@ def test_registers(bus):
     for z in range(1, 5):
         assert m.write(z, [z * 1000 + j for j in range(8)]) == 0
     assert s.ready() and m.read(3, 8, 3)[1] == [3000 + j for j in range(8)] and s.u[1, 7] == 0.2007
-    assert m.write(2, [5000], reg=6) == 0 and s.u[1, 6] == 0.5           # 只写一个寄存器
+    assert m.write(2, [5000], reg=6) == 0 and s.u[1, 6] == 0.5           # 仅写入一个寄存器
 
 
 def test_refuses_bad_requests(bus):
-    """异常码：1 功能码不支持，2 地址不对，3 数值不对。被拒绝的写入不留痕迹"""
+    """异常码：1 非法功能，2 非法数据地址，3 非法数据值。被拒绝的写入不改变任何状态"""
     p, s, m = bus
     assert m.read(5, 1, 3)[0] == 1 and m.write(5, [1]) == 1
     assert m.read(1, 5)[0] == 2 and m.read(1, 1, reg=4)[0] == 2 and m.write(1, [0] * 8, reg=1) == 2
     assert m.write(1, [10001]) == 3 and s.u.sum() == 0 and not s.wrote
-    assert m.read(9, 1)[0] < 0                                           # 没有 9 号从站，不会有回应
+    assert m.read(9, 1)[0] < 0                                           # 9 号从站不存在，无响应
 
 
 def test_broken_bytes(bus):
-    """一个字节一个字节地来、前面有杂音、中间被改了一位，都不会弄乱后面的请求"""
+    """逐字节到达、前有干扰字节、报文中有一位出错，均不影响后续请求"""
     p, s, m = bus
     ask = bytes([1, 4, 0, 0, 0, 4])
     ask += crc16(ask)
@@ -89,7 +89,7 @@ def test_broken_bytes(bus):
 
 
 def test_mute_zone(bus):
-    """2 区装作断线：不回应，也不用等它写回来；到时间自己恢复"""
+    """模拟 2 区通信中断：从站不响应，主循环也不等待其写回；到期后自动恢复"""
     p, s, m = bus
     s.mute[2] = 30
     assert m.read(2, 4)[0] < 0
@@ -100,9 +100,9 @@ def test_mute_zone(bus):
     assert m.read(2, 4)[0] == 0
 
 
-# ---- 小车 ----
+# ---- 巡检小车 ----
 def test_car_moves_smoothly():
-    """位置连续，不超过设定的车速，最后 3 分钟停在测点上；到时间交结果；没活回充电点"""
+    """位置连续且不超过设定车速，最后 3 min 停在测点；按时返回测量结果；无任务时返回充电点"""
     own, jitter, truth = np.array([0.3, -20.0]), np.zeros((100, 2, 4)), np.array([[16.0] * 4, [80, 81, 82, 83], [700, 710, 720, 730]])
     for seed in range(20):
         c, got = Cart(own, jitter, seed), {}
@@ -124,7 +124,7 @@ def test_car_moves_smoothly():
 
 
 def test_car_turns_around():
-    """回充电点的路上又接到任务，从现在的位置掉头"""
+    """返回充电点途中收到新任务时，由当前位置折返"""
     c = Cart(np.zeros(2), np.zeros((9, 2, 4)))
     c.go(0, 4, 1)
     c.legs, c.end = [], (42.0, 'idle')
@@ -134,15 +134,15 @@ def test_car_turns_around():
     assert 0 < x < 42 and c.at(21)[0] == pytest.approx(x) and c.at(21.01)[1] > 0
 
 
-# ---- 演示用的操作 ----
+# ---- 扰动注入 ----
 def test_door_and_splash_change_humidity():
-    """冬天开门，湿度下降；洒水，湿度上升。只影响那一个区"""
+    """冬季开门使湿度下降，洒水使湿度上升，且仅影响对应分区"""
     def after(kind):
         p = Plant(1, days=3, faults=False)
         if kind:
             p.play(kind, 3, 30)
         u = np.zeros((4, 8))
-        u[:, :2] = 0.5                                                   # 加热和风机都开一半，湿度不会顶到 100%
+        u[:, :2] = 0.5                                                   # 加热和风机开度均为 50 %，湿度不会达到 100 %
         for _ in range(30):
             p.step(u)
         return p.truth['RH']
@@ -151,7 +151,7 @@ def test_door_and_splash_change_humidity():
 
 
 def test_jump_is_caught():
-    """湿度传感器突然读偏 6 %RH：一刻钟内报警，小车去核对，估计改正到 1.5 以内"""
+    """湿度传感器偏差突变 6 %RH：15 min 内报警，小车前往校准，估计误差降至 1.5 %RH 以内"""
     loop = Loop(Plant(5, days=3, faults=False))
     loop.run(DAY)
     loop.log.clear()
@@ -162,9 +162,9 @@ def test_jump_is_caught():
     assert abs(loop.m.k['b'][0, 1] - 6) < 1.5
 
 
-# ---- 整个程序：真的走 TCP，控制器在另一个线程里 ----
+# ---- 完整程序：经 TCP 通信，仿真主循环与控制器在不同线程中运行 ----
 class FakeBus:
-    """顶替 MQTT 服务器：记下发出去的消息"""
+    """代替 MQTT 连接，记录发出的消息"""
     def __init__(self):
         self.inbox, self.out = queue.SimpleQueue(), []
 
@@ -173,14 +173,14 @@ class FakeBus:
 
 
 def test_whole_program():
-    """像 QEMU 那样开一个 TCP 端口当串口：读写都对，等控制器写完才走下一分钟；坏消息弄不停它；断开能重连"""
+    """以 TCP 端口模拟 QEMU 的串口：读写正确，控制器写回后才推进下一分钟；格式错误的消息不影响运行；断开后可重新连接"""
     server = socket.create_server(('127.0.0.1', 0))
     bus, stop = FakeBus(), threading.Event()
     w = World(Plant(2, days=3), Line('127.0.0.1', server.getsockname()[1]), bus, speed=60)
     th = threading.Thread(target=lambda: [w.once() for _ in iter(stop.is_set, True)], daemon=True)
     th.start()
     try:
-        for lap in range(2):                                             # 第二圈：断开以后重新接上
+        for lap in range(2):                                             # 第二轮：断开后重新连接
             s, _ = server.accept()
             s.settimeout(1)
 
@@ -198,7 +198,7 @@ def test_whole_program():
             while len(set(seen)) < 20:
                 seen.append(m.minute())
             new = sorted(set(seen))
-            assert new == list(range(new[0], new[0] + 20))               # 一分钟都没跳过
+            assert new == list(range(new[0], new[0] + 20))               # 逐分钟推进，无跳跃
             bus.inbox.put(('car/goal', json.dumps(dict(id=lap, zone=2, t=new[-1])).encode()))
             until = time.time() + 5
             while not any(k == 'car/result' and d['id'] == lap for k, d in bus.out) and time.time() < until:

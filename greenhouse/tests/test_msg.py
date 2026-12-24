@@ -1,4 +1,4 @@
-"""ESP32 的消息：拼出来的 JSON 对不对，指令和小车的结果读得对不对。用的是烧进 ESP32 的同一份 C 代码"""
+"""固件消息模块测试：JSON 生成、指令解析和小车测量结果解析，使用与固件相同的 C 代码"""
 import ctypes as ct
 import json
 import random
@@ -18,7 +18,7 @@ from pc import Loop
 
 @pytest.fixture(scope='module')
 def warm():
-    """跑了一天的大棚和控制器"""
+    """已运行一天的被控对象和控制器"""
     q = Loop(Plant(8, days=3, faults=False))
     q.run(DAY)
     return q
@@ -48,7 +48,7 @@ def tell(m, say, topic=b'state', lost=0):
 
 
 def test_state(box):
-    """格式和 docs/protocol.md 一致，数值和控制器里的一致"""
+    """消息格式与 docs/protocol.md 一致，数值与控制器状态一致"""
     m, say = box
     m.c['manual'][0, 1, 2], m.c['until'][0, 1, 2], m.c['guard'][0, 2] = 0.5, DAY + 44, -1
     m.f['b'][0, 0], m.f['sd'][0, 3], m.f['doubt'] = 1.5, 5, 0b1000
@@ -64,7 +64,7 @@ def test_state(box):
 
 
 def test_longest_state_fits(box):
-    """数字都取最长的样子，也不能被截断"""
+    """各数值均取最大长度时，消息不被截断"""
     m, say = box
     m.s['t'], m.s['To'], m.s['zone'] = 4e9, -20.55, (-10.55, 100.55, 6553, 100.5)
     m.c['u'], m.f['b'], m.f['bc'], m.c['manual'], m.c['until'], m.c['light'] = 0.00012345, -11.11, -5555, 1, 4000001440, 12.3
@@ -74,7 +74,7 @@ def test_longest_state_fits(box):
 
 
 def test_events(box):
-    """报警、核对、派车、断线各是一条"""
+    """报警、校准、派车和通信中断分别生成一条消息"""
     say, t = box[1], 1439
     e = np.zeros(1, EVENTS)
     e['go'], e['checked'], e['late'] = -1, -1, -1
@@ -98,9 +98,9 @@ def test_boot():
     say = Say()
     L.gh_tell_boot(say.f, None, 77, b'watchdog')
     L.gh_tell_update(say.f, None, 78, b'1.1.0', None)
-    L.gh_tell_update(say.f, None, 79, b'1.1.0', '下载断了'.encode())
+    L.gh_tell_update(say.f, None, 79, b'1.1.0', '固件下载中断'.encode())
     assert [d for _, d in say.take()] == [dict(t=77, type='boot', reason='watchdog'), dict(t=78, type='update', ok=True, version='1.1.0'),
-                                          dict(t=79, type='update', ok=False, why='下载断了')]
+                                          dict(t=79, type='update', ok=False, why='固件下载中断')]
 
 
 def test_commands(box):
@@ -118,7 +118,7 @@ def test_commands(box):
     assert do(m, say, id=6, type='car', zone=4)['ok'] and m.ask.zones == 0b1000
     u = dict(type='update', port=8080, file='1.1.0-0123456789abcdef.bin', version='1.1.0')
     assert do(m, say, id=7, **u)['ok'] and m.ask.update and (m.ask.port, m.ask.file, m.ask.to) == (8080, b'1.1.0-0123456789abcdef.bin', b'1.1.0')
-    assert not do(m, say, id=8, **u)['ok']                               # 正在升级
+    assert not do(m, say, id=8, **u)['ok']                               # 升级进行中
 
 
 @pytest.mark.parametrize('cmd', [
@@ -134,7 +134,7 @@ def test_commands(box):
     dict(type='device', zone=1, device='fan', value='on'), dict(type='device', zone=1.5, device='fan', value=1), dict(type='car'), dict(type='car', zone=9),
     dict(type='nonsense'), dict(), dict(inner=dict(type='auto', zone=1)), dict(why='"type":"auto"')])
 def test_bad_commands_change_nothing(box, cmd):
-    """不合理的指令：说明原因，什么都不改"""
+    """无效指令：返回失败原因，控制器状态不变"""
     m, say = box
     before = m.c.tobytes()
     r = do(m, say, id=9, **cmd)
@@ -156,7 +156,7 @@ def test_car_result():
 
 
 def test_garbage_does_no_harm(box):
-    """把正常的指令随便改几个字节，喂两万次：不崩溃，设定值始终在允许的范围里"""
+    """模糊测试：随机改动有效指令中的若干字节，共输入 2 万次，程序不崩溃，设定值始终在允许范围内"""
     m, say = box
     g, r = random.Random(0), np.zeros(1, RESULT)
     seeds = [b'{"id":1,"type":"plan","plan":[[0,18,80],[600,14.5,84]]}', b'{"id":4,"type":"update","port":8080,"file":"a-1.bin","version":"2.0"}', b'{"id":2,"type":"device","zone":1,"device":"fan","value":0.5}', b'{"id":3,"type":"car","zone":2}',
