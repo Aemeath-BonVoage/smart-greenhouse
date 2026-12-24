@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# ESP-IDF 构建产物
+build/
+managed_components/
+sdkconfig.old
+
+# 网页
+node_modules/
+
+# 账号和密码
+.env
+secrets.h
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 本地文档
+*.ppt
+*.pptx
+*.doc
+*.docx
