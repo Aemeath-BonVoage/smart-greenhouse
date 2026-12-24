@@ -9,26 +9,36 @@ build/
 managed_components/
 sdkconfig.old
 
-# 网页
+# 网页端和 APP
 node_modules/
 dist/
+web/android/.gradle/
+web/android/local.properties
+web/android/capacitor.settings.gradle
+web/android/capacitor-cordova-android-plugins/
+web/android/app/capacitor.build.gradle
+web/android/app/src/main/assets/
+web/android/app/src/main/res/xml/config.xml
+/*.apk
 
 # 后端
 server/target/
 server/data/
 
-# 演示时的日志和数据
-logs/
-data/
+# 演示产生的日志和数据，仅限根目录；web/src/data、greenhouse/data 为源代码和实测数据，须纳入版本控制
+/logs/
+/data/
 
-# 本机的工具路径
+# 本机工具路径
 local.json
 
-# 账号和密码
+# 账号与密码
+/deploy/passwords
+/deploy/queue.db
 .env
 secrets.h
 
-# 编辑器 / 系统
+# 编辑器与操作系统
 .vscode/
 .idea/
 .DS_Store
