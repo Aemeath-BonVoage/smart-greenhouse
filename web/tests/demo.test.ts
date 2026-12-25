@@ -51,6 +51,24 @@ test('手动控制覆盖录像数据，剩余时间递减，到时恢复自动',
   expect(d.zones[2].u[5].every(v => v === 0)).toBe(true)         // 录像数据未被修改
 })
 
+test('设置逐层合并，可传入响应式对象；其余报警规则不变', async () => {
+  const { reactive } = await import('vue'), before = (await source.settings()).alarms
+  await source.change(reactive({ zones: d.settings.zones.map(z => ({ ...z, crop: '番茄' })) }))
+  await source.change({ alarms: { wet: { on: false } } })
+  const now = await source.settings()
+  expect(now.zones.map(z => z.crop)).toEqual(['番茄', '番茄', '番茄', '番茄'])
+  expect(now.alarms).toEqual({ ...before, wet: { ...before.wet, on: false } })
+  expect(last('command')).toMatchObject({ command: { type: 'settings', alarms: { wet: { on: false } } } })
+})
+
+test('通信中断的分区不能手动控制，可恢复自动', async () => {
+  source.film.seek(day + 1210)
+  await source.send({ type: 'device', zone: 1, device: 'fan', value: 1 })
+  expect(last('command')).toMatchObject({ ok: false, why: '该分区通信中断，设备无法控制' })
+  await source.send({ type: 'device', zone: 1, device: 'fan', value: null })
+  expect(last('command')).toMatchObject({ ok: true })
+})
+
 test('未设置时长时保持手动，直至全部恢复自动', async () => {
   await source.send({ type: 'device', zone: 1, device: 'fan', value: 0.6 })
   vi.advanceTimersByTime(60_000)

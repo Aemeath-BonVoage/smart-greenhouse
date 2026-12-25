@@ -15,7 +15,8 @@ const kinds = [{ value: 'all', text: '全部' }, { value: 'check', text: '校准
 const KIND = { doubt: 'check', check: 'check', late: 'check', lost: 'lost', found: 'lost', boot: 'boot', update: 'boot' } as const
 const kind = ref('all')
 const days = computed(() => byDay(house.events.list.filter(e => kind.value === 'all' || KIND[e.type] === kind.value), e => e.t))
-const today = computed(() => dayOf(house.now ?? house.events.list[0]?.t ?? 0))
+const today = computed(() => dayOf(house.time))
+const none = computed(() => (house.events.list.length && !house.events.end ? `最近 ${house.events.list.length} 条事件中无此类事件` : '暂无事件'))
 </script>
 
 <template>
@@ -32,7 +33,7 @@ const today = computed(() => dayOf(house.now ?? house.events.list[0]?.t ?? 0))
         </li>
       </ol>
     </template>
-    <ListState v-if="!days.length" :busy="house.events.busy || !house.events.loaded && !house.events.wrong" :wrong="house.events.wrong" @again="house.events.reload()"><b>暂无事件</b></ListState>
+    <ListState v-if="!days.length" :busy="house.events.busy || !house.events.loaded && !house.events.wrong" :wrong="house.events.wrong" @again="house.events.reload()"><b>{{ none }}</b></ListState>
     <button v-if="!house.events.end && house.events.loaded" class="btn more" :disabled="house.events.busy" @click="house.events.older()">加载更多</button>
     <p v-if="days.length && house.events.wrong" class="problem small">加载失败：{{ house.events.wrong }}</p>
   </section>

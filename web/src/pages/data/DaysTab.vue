@@ -1,6 +1,6 @@
 <!-- 日报：温湿度、光照与用量，含前一日对比和近 7 日趋势 -->
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import AppIcon from '../../components/AppIcon.vue'
 import DayRow, { type Bar } from '../../components/DayRow.vue'
 import ListState from '../../components/ListState.vue'
@@ -13,25 +13,37 @@ import { useHouse } from '../../stores/house'
 import type { DayReport } from '../../types'
 
 const KEEP = 30                                                  // 最多可回看的天数
-const house = useHouse(), today = computed(() => (house.now === null ? null : dayOf(house.now)))
+const house = useHouse(), today = computed(() => (house.now === null ? null : dayOf(house.time)))
+const last = computed(() => (house.now === null ? null : dayOf(house.now)))                    // 最近上报的日期，控制器长期离线时仍可查看此前的日报
 const list = shallowRef<DayReport[] | null>(null), wrong = ref(''), zone = ref(0), day = ref<number | null>(null)
 const zones = computed(() => [{ value: 0, text: '整棚' }, ...(house.state?.zones ?? []).map((_, i) => ({ value: i + 1, text: house.name(i + 1) }))])
 
+let upto: number | null = null, round = 0                        // 已获取数据的截止时间；查询的次数，仅最近一次的结果有效
 async function load() {
-  if (today.value === null || !house.source) return
+  const mine = ++round
+  if (today.value === null || last.value === null || !house.source) return
+  upto = house.now
   try {
-    list.value = await house.source.days(today.value - KEEP, today.value)
+    const days = await house.source.days(last.value - KEEP, last.value)
+    if (mine !== round) return
+    list.value = days
     wrong.value = ''
-    // 默认显示昨日，仅有当日数据时显示今日
-    day.value ??= list.value.some(d => d.day === today.value! - 1) ? today.value - 1 : today.value
-  } catch (e) { wrong.value = sayError(e) }
+    // 默认显示昨日，仅有当日数据时显示今日，均无数据时显示最近一日。首次查询完成前，当前日期可能取自本机缓存
+    const has = list.value.map(d => d.day)
+    if (house.ready) day.value ??= [today.value - 1, today.value].find(d => has.includes(d)) ?? has.at(-1) ?? today.value
+  } catch (e) { if (mine === round) wrong.value = sayError(e) }
 }
 watch(() => house.id, () => { list.value = day.value = null })
-watch(() => [house.id, today.value, house.link.up, house.settings], load, { immediate: true })
+watch(() => [house.id, today.value, last.value, house.ready, house.link.up, house.settings], load, { immediate: true })
+/** 显示当日时，数据有更新则重新获取 */
+const timer = setInterval(() => { if (day.value === today.value && upto !== house.now && house.link.up && !document.hidden) load() }, 10_000)
+onUnmounted(() => clearInterval(timer))
 
 const sumOf = (d: number) => { const r = list.value?.find(x => x.day === d); return r && house.settings ? daySum(r, zone.value, house.settings) : null }
 const first = computed(() => list.value?.[0]?.day ?? 0)
-const now = computed(() => (day.value === null ? null : sumOf(day.value))), before = computed(() => (day.value === null ? null : sumOf(day.value - 1)))
+const now = computed(() => (day.value === null ? null : sumOf(day.value)))
+/** 前一日，用于对比。当日尚未结束，不与全天数据对比 */
+const before = computed(() => (day.value === null || day.value === today.value ? null : sumOf(day.value - 1)))
 /** 近 7 日，所选日期尽量位于最右侧 */
 const week = computed(() => { const last = Math.min(today.value ?? 0, (day.value ?? 0) + 3), a = Math.max(last - 6, 0); return Array.from({ length: 7 }, (_, i) => a + i) })
 const at = computed(() => week.value.indexOf(day.value ?? -1))
@@ -55,7 +67,7 @@ const inside = computed(() => {
   return [
     { icon: 'hot', name: '温度', value: num(s.T[1], 1), unit: '℃', more: span(s.T, 1), diff: than(x => x.T[1], '℃', 1), bars: range('T', fmt.T) },
     { icon: 'wet', name: '湿度', value: num(s.RH[1], 1), unit: '%RH', more: span(s.RH, 1), diff: than(x => x.RH[1], '%RH', 1), bars: range('RH', fmt.RH) },
-    { icon: 'alarm', name: '湿度超限', value: num(s.wet), unit: '分钟', more: s.wet && !zone.value ? `最长：${house.name(s.worst)}` : `高于 ${house.wetLimit ?? 90}${GAP}%RH 的时长`, diff: than(x => x.wet, '分钟', 0, '多', '少'), bars: bars(x => ({ to: x.wet, text: long(x.wet) })), warn: s.wet > 0 },
+    { icon: 'alarm', name: '湿度超限', value: num(s.wet), unit: '分钟', more: s.wet && !zone.value ? `最长：${house.name(s.worst)}` : `高于 ${house.settings?.alarms.wet.limit ?? 90}${GAP}%RH 的时长`, diff: than(x => x.wet, '分钟', 0, '多', '少'), bars: bars(x => ({ to: x.wet, text: long(x.wet) })), warn: s.wet > 0 },
     { icon: 'sun', name: '光照', value: num(s.light, 1), unit: 'mol/m²', more: lack > 0.75 ? (whole ? `未达标，相差 ${num(lack, 1)}` : `距目标 ${LIGHT_GOAL} 差 ${num(lack, 1)}`) : `${lack < 0.05 ? '达标' : '基本达标'}，目标 ${LIGHT_GOAL}`, diff: than(x => x.light, 'mol/m²', 1, '多', '少'), bars: bars(x => ({ to: x.light, text: fmt.light(x.light) })), goal: LIGHT_GOAL },
     { icon: 'co2', name: 'CO₂', value: num(s.CO2[1]), unit: 'ppm', more: span(s.CO2, 0), diff: than(x => x.CO2[1], 'ppm', 0), bars: range('CO2', fmt.CO2) },
   ] as const
@@ -72,7 +84,8 @@ const spent = computed(() => {
 const headline = computed(() => {
   const s = now.value
   if (!s) return { text: '', bad: false }
-  const bad = [s.wet > 0 && `湿度超限 ${long(s.wet)}`, day.value !== today.value && LIGHT_GOAL - s.light > 0.75 && `光照不足 ${num(LIGHT_GOAL - s.light, 1)}${GAP}mol/m²`, s.T[0] < 10 && `最低温度 ${fmt.T(s.T[0])}`, s.T[2] > 33 && `最高温度 ${fmt.T(s.T[2])}`].filter(Boolean)
+  const { cold, hot } = house.settings!.alarms
+  const bad = [s.wet > 0 && `湿度超限 ${long(s.wet)}`, day.value !== today.value && LIGHT_GOAL - s.light > 0.75 && `光照不足 ${num(LIGHT_GOAL - s.light, 1)}${GAP}mol/m²`, s.T[0] < (cold.limit ?? 10) && `最低温度 ${fmt.T(s.T[0])}`, s.T[2] > (hot.limit ?? 33) && `最高温度 ${fmt.T(s.T[2])}`].filter(Boolean)
   return { text: bad.join('，') || (day.value === today.value ? '截至目前各项指标正常' : '温度、湿度、光照均正常'), bad: bad.length > 0 }
 })
 </script>
@@ -95,7 +108,7 @@ const headline = computed(() => {
         <section class="sheet"><header><h2>能耗与用量</h2><p class="week" aria-hidden="true"><span v-for="(d, k) in week" :key="d" :class="{ on: k === at }">{{ weekday(d).slice(1) }}</span></p></header><ul><DayRow v-for="r in spent" :key="r.name" v-bind="r" :at="at" /></ul><p class="soft small">按设备运行时间与额定值估算</p></section>
       </div>
     </template>
-    <div v-else class="sheet"><ListState :busy="!list && !wrong" :wrong="wrong" @again="load"><b>当日无数据</b></ListState></div>
+    <div v-else class="sheet"><ListState :busy="(!list || day === null) && !wrong" :wrong="wrong" @again="load"><b>当日无数据</b></ListState></div>
   </div>
 </template>
 

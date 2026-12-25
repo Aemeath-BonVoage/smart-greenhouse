@@ -4,7 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { ask } from '../lib/ask'
 import { vBlock } from '../lib/block'
 import { useCommand } from '../lib/command'
-import { isManual, NAME, ON_OFF, openText } from '../lib/devices'
+import { isGuarded, isManual, NAME, ON_OFF, openText } from '../lib/devices'
 import { fmt, long } from '../lib/format'
 import { useHouse } from '../stores/house'
 import { useSession } from '../stores/session'
@@ -23,15 +23,17 @@ const twoWay = computed(() => ON_OFF.has(p.device)), manual = computed(() => isM
 const u = ref(0), minutes = ref(60)
 const spans = [{ value: 30, text: '30 分钟' }, { value: 60, text: '1 小时' }, { value: 120, text: '2 小时' }, { value: 240, text: '4 小时' }, { value: 0, text: '不限时' }]
 watch(open, on => {
+  clear()
   if (!on) return
   u.value = twoWay.value ? Number(manual.value ? z.value.u[i.value] >= 0.5 : z.value.u[i.value] < 0.5) : Math.round(z.value.u[i.value] * 20) / 20
   minutes.value = 60
-  clear()
 }, { immediate: true })
+/** 不可手动控制的原因。通信中断时由控制器判定：读数无效但从站仍有响应的分区可以控制 */
+const no = computed(() => session.whySend || (isGuarded(z.value, p.device) ? '安全保护生效中，该设备暂不可手动控制' : ''))
 
 const now = computed(() => {
   const how = openText(p.device, z.value.u[i.value])
-  if (z.value.guard) return `安全保护生效中，${how}，手动控制暂不可用`
+  if (isGuarded(z.value, p.device)) return `安全保护生效中，${how}，暂不可手动控制`
   return manual.value ? `手动控制，${how}，${z.value.left[i.value] ? `${long(z.value.left[i.value])}后恢复自动` : '不限时'}` : `自动控制，${how}`
 })
 const until = computed(() => (minutes.value ? `${long(minutes.value)}` : '不限时'))
@@ -62,7 +64,7 @@ async function send(value: number | null) {
     <section><h3>持续时间</h3><PickOne v-model="minutes" class="spans" label="持续时间" :options="spans" /></section>
     <template #foot>
       <SayResult :text="text" :busy="busy" :bad="bad" />
-      <button v-block="session.whySend" class="btn main even" :disabled="busy" @click="send(u)">{{ what }}，{{ until }}</button>
+      <button v-block="no" class="btn main even" :disabled="busy" @click="send(u)">{{ what }}，{{ until }}</button>
     </template>
   </SheetBox>
 </template>

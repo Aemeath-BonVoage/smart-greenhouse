@@ -11,6 +11,10 @@ export const ON_OFF: ReadonlySet<Device> = new Set<Device>(['shade', 'mist', 'la
 
 export const isOn = (u: number) => u >= 0.005                    // 低于该值时显示为 0 %
 export const isManual = (mask: number, i: number) => (mask >> i & 1) === 1
+/** 是否由安全保护接管。棚温过高时接管加热、风机、侧窗和补光，过低时接管加热、风机和侧窗，与控制器一致；其余设备仍可手动控制 */
+export const isGuarded = (z: ZoneState, d: Device) => !!z.guard && (d === 'heat' || d === 'fan' || d === 'window' || (d === 'lamp' && z.T > 20))
+export const guardText = (z: ZoneState) => `安全保护生效中，${DEVICES.filter(d => isGuarded(z, d)).map(d => NAME[d]).join('、')}暂不可手动控制`
+
 /** 开度的文字说明：开关型显示“开启”，其余显示百分数 */
 export const openText = (d: Device, u: number) => (ON_OFF.has(d) ? (u >= 0.5 ? '开启' : '关闭') : fmt.open(u))
 

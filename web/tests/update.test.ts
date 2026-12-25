@@ -4,6 +4,7 @@ import { gzipSync } from 'node:zlib'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { version } from '../package.json'
+import { newer } from '../src/lib/version'
 import { fakeBrowser } from './browser'
 import { film } from './film'
 
@@ -75,8 +76,7 @@ beforeEach(() => {
 })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 
-test('版本号比较', async () => {
-  const { newer } = await launch()
+test('版本号比较', () => {
   expect([newer('1.2.0', '1.1.9'), newer('1.10.0', '1.9.0'), newer('2.0', '1.9.9'), newer('1.1.0', '1.1.0'), newer('1.1.0', '1.1'), newer('1.0.9', '1.1.0')]).toEqual([true, true, true, false, false, false])
 })
 

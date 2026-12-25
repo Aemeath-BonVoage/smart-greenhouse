@@ -13,6 +13,7 @@ import { sayError } from '../../data/source'
 import { ACTS, actOf, simOf } from '../../lib/acts'
 import { vBlock } from '../../lib/block'
 import { GAP, hm } from '../../lib/format'
+import { QUIET } from '../../lib/story'
 import { say } from '../../lib/toast'
 import { useHouse } from '../../stores/house'
 import { useSession } from '../../stores/session'
@@ -40,8 +41,7 @@ function watchIt() {
   stage.view = 'zone'
   router.push('/')
 }
-/** 控制器启动、检测到突变或恢复通信后，45 分钟内不作突变检测，其间的变化在结束时才能发现 */
-const QUIET = 45
+/** 抑制期内的变化在结束时才能发现，此时不触发偏差突变 */
 const noJump = computed(() => {
   const now = house.now ?? 0, level = house.sensors[house.zone - 1]?.level, wait = (since: number, long: number) => Math.ceil(since + long - now)
   const boot = house.events.list.find(e => e.type === 'boot'), last = house.events.list.find(e => (e.type === 'doubt' || e.type === 'found') && e.zone === house.zone)

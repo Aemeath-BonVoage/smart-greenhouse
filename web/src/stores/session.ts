@@ -7,6 +7,7 @@ import { loadDemo, NOT_KEPT } from '../data/demo'
 import { OWNER } from '../data/desk'
 import { liveSource } from '../data/live'
 import { inApp } from '../lib/app'
+import { question } from '../lib/ask'
 import { say } from '../lib/toast'
 import type { Login, Me, Role } from '../types'
 import { useHouse } from './house'
@@ -60,9 +61,14 @@ export const useSession = defineStore('session', () => {
     notice.value = ''
   }
 
+  /** 返回登录页。仅清除本标签页使用的令牌，其他标签页的登录不受影响 */
   function forget() {
+    for (const box of [sessionStorage, localStorage]) if (token.value && box.getItem(TOKEN) === token.value) box.removeItem(TOKEN)
+    close()
+  }
+  function close() {
+    question.value?.answer(false)                                // 会话失效时，关闭等待确认的对话框
     token.value = null
-    for (const box of [localStorage, sessionStorage]) box.removeItem(TOKEN)
     sessionStorage.removeItem(DEMO)
     name.value = localStorage.getItem(NAME) ?? ''
     inside.value = false
@@ -76,17 +82,18 @@ export const useSession = defineStore('session', () => {
   }
 
   function leave() {
+    notice.value = ''
+    if (house.film) return close()                               // 退出演示时保留已有的登录
     if (token.value) {
       api.post('/api/logout').catch(() => {})                    // 离线时同样允许退出
       forgetAll()
     }
     forget()
-    notice.value = ''
   }
 
   /** 刷新后恢复会话。角色可能已变更，需重新查询 */
   async function resume() {
-    if (sessionStorage.getItem(DEMO)) return demo().catch(forget)
+    if (sessionStorage.getItem(DEMO)) return demo().catch(close)
     if (!token.value) return
     enter()
     api.get<Me>('/api/me').then(remember).catch(() => {})

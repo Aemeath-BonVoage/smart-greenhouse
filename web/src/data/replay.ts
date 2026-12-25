@@ -1,6 +1,7 @@
 /** 将演示录像 demo.json 还原为与后端一致的数据格式 */
 import { DAY, dayOf } from '../lib/format'
 import { slotAt } from '../lib/plan'
+import { statsOf } from '../lib/summary'
 import type { Alarm, CarRow, CarState, DayReport, DayZone, Film, FilmFile, FilmZone, History, HouseEvent, Message, State, Truth } from '../types'
 import { thin } from './history'
 
@@ -85,18 +86,19 @@ export class Recording {
     return list
   }
 
-  /** most：最多返回的数据点数，超出时合并 */
-  history(zone: number, from: number, to: number, most?: number): History {
-    const a = Math.max(0, Math.ceil(from) - this.first), b = this.row(to) + 1
+  /** most：最多返回的数据点数，超出时合并。wet：湿度报警阈值，用于统计超限时长 */
+  history(zone: number, from: number, to: number, most?: number, wet = 90): History {
+    const a = Math.max(0, Math.ceil(from) - this.first), b = to < this.first ? 0 : this.row(to) + 1
     const cut = (c: number[]) => c.slice(a, b)
     const z = this.d.zones[zone - 1], real = this.d.truth[zone - 1], { out, plan } = this.d
     const read = (c: number[]) => cut(c).map((v, i) => (z.lost[a + i] ? null : v))      // 通信中断期间录制的是旧读数，按无数据处理
     const t = Array.from({ length: Math.max(0, b - a) }, (_, i) => this.first + a + i), set = t.map(x => plan[slotAt(plan, x % DAY)])
-    return thin({
+    const h: History = {
       t, T: read(z.T), RH: read(z.RH), CO2: read(z.CO2), soil: read(z.soil), RHfix: read(z.RHfix), CO2fix: read(z.CO2fix),
       u: z.u.map(cut), out: { T: cut(out.T), RH: cut(out.RH), G: cut(out.G) }, set: { T: set.map(s => s[1]), RH: set.map(s => s[2]) },
       truth: { T: cut(real.T), RH: cut(real.RH), CO2: cut(real.CO2), soil: cut(real.soil) },
-    }, most)
+    }
+    return { ...thin(h, most), stats: statsOf(h, wet) }
   }
 
   /** 自 from 起每分钟的当日累计光照，用于导出 */

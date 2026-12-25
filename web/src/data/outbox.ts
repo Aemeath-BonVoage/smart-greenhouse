@@ -1,9 +1,9 @@
 /** 下发指令并等待控制器响应。响应由推送到达，可能早于指令编号，也可能延迟十余秒 */
 import type { Command, CommandRecord } from '../types'
-import { sayError } from './source'
+import { Refused, sayError } from './source'
 
 export interface Progress {
-  step: 'sending' | 'waiting' | 'late' | 'ok' | 'failed'         // late：长时间未收到响应，之后到达时仍会更新
+  step: 'sending' | 'waiting' | 'late' | 'ok' | 'failed'         // late：未收到响应，执行结果未知，之后到达时仍会更新
   why: string | null
 }
 
@@ -23,7 +23,8 @@ export class Outbox {
     try {
       id = await this.post(c)
     } catch (e) {
-      return show({ step: 'failed', why: sayError(e) })
+      const refused = e instanceof Refused && e.status > 0       // 未收到服务器的答复时，指令可能已送达
+      return show({ step: refused ? 'failed' : 'late', why: sayError(e) })
     } finally {
       this.posting--
     }
@@ -31,19 +32,22 @@ export class Outbox {
     if (!this.posting) this.early.clear()
     await new Promise<void>(done => {
       const timer = setTimeout(() => { show({ step: 'late', why: null }); done() }, this.patience)
+      let last: boolean | null = null
       const answer = (r: CommandRecord) => {
+        if (r.ok === last) return
+        last = r.ok
         clearTimeout(timer)
-        this.open.delete(id)
+        if (r.ok) this.open.delete(id)                           // 因超时判为失败后，控制器的响应仍可能到达，由后端更正记录
         show({ step: r.ok ? 'ok' : 'failed', why: r.why })
         done()
       }
-      if (early) return answer(early)
-      show({ step: 'waiting', why: null })
+      if (!early) show({ step: 'waiting', why: null })
       this.open.set(id, answer)
+      if (early) answer(early)
     })
   }
 
-  /** 处理推送的指令记录 */
+  /** 处理推送的指令记录，以及重新连接后获取的记录 */
   hear(r: CommandRecord) {
     if (r.ok === null) return
     const answer = this.open.get(r.id)

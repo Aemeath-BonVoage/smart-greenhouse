@@ -17,13 +17,13 @@ import ChartBox from './ChartBox.vue'
 
 const p = defineProps<{ alarm: Alarm }>()
 const house = useHouse(), session = useSession(), router = useRouter()
-const now = computed(() => house.now ?? p.alarm.t), kind = computed(() => ALARMS[p.alarm.kind])
+const kind = computed(() => ALARMS[p.alarm.kind]), upto = computed(() => house.now ?? p.alarm.t)            // upto：最近一次上报的时间，曲线至此为止
 
 const AROUND = 60                                                // 前后各显示的时长，分钟
 const span = computed(() => {
   const a = p.alarm
   if (!a.zone || a.kind === 'offline') return null
-  return { key: String(a.end === null), zone: a.zone, from: a.t - AROUND, to: Math.min(now.value, (a.end ?? now.value) + AROUND) }
+  return { key: String(a.end === null), zone: a.zone, from: a.t - AROUND, to: Math.min(upto.value, (a.end ?? upto.value) + AROUND) }
 })
 const { data, wrong } = useHistory(() => span.value)
 const chart = computed(() => data.value && data.value.t.length > 1 ? alarmLines(p.alarm.kind, data.value) : null)
@@ -49,10 +49,10 @@ function control() {
       <div><h2>{{ alarmTitle(alarm, house.name) }}</h2><p class="lines">{{ alarmDetail(alarm) }}</p><p v-if="off" class="soft even">当前{{ off }}，控制器已校正</p></div>
       <span class="badge" :class="alarm.end !== null ? 'calm' : alarm.level ? '' : 'mild'">{{ alarm.end === null ? '未恢复' : '已恢复' }}</span>
     </header>
-    <p class="soft even">{{ when(alarm.t, now) }} 触发，{{ alarmState(alarm, now) }}{{ alarm.seen ? `。处理人：${alarm.seen}` : '' }}</p>
+    <p class="soft even">{{ when(alarm.t, house.time) }} 触发，{{ alarmState(alarm, house.time) }}{{ alarm.seen ? `。处理人：${alarm.seen}` : '' }}</p>
 
     <template v-if="span">
-      <ChartBox v-if="chart" :title="chart.title" :t="data!.t" :lines="chart.lines" :digits="chart.digits" :least="chart.least" :now="now" :rules="rules" :band="[alarm.t, alarm.end ?? now]" />
+      <ChartBox v-if="chart" :title="chart.title" :t="data!.t" :lines="chart.lines" :digits="chart.digits" :least="chart.least" :now="house.time" :rules="rules" :band="[alarm.t, alarm.end ?? upto]" />
       <p v-else-if="wrong" class="soft small">曲线加载失败：{{ wrong }}</p>
       <i v-else class="ghost chart" />
     </template>

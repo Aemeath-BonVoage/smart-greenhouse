@@ -57,7 +57,7 @@ async function drop() {
 
 <template>
   <SubPage title="成员" up="/me">
-    <template #side><button v-if="session.owner" v-block="session.away" class="btn add" @click="edit(null)"><AppIcon name="plus" :size="20" />添加成员</button></template>
+    <template #side><button v-if="session.owner" v-block="session.away" class="btn add afloat" @click="edit(null)"><AppIcon name="plus" :size="20" />添加成员</button></template>
     <OwnerNote>仅管理员可查看成员</OwnerNote>
     <template v-if="session.owner">
       <div v-if="list" class="list">
@@ -84,9 +84,10 @@ async function drop() {
 <style scoped>
 .list .row { min-height: 4.25rem; }
 i { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: 50%; background: #f1e4f0; color: var(--purple); }
-.row > span:first-of-type { display: grid; line-height: 1.4; }
+.row > i { flex: none; }
+.row > span:first-of-type { display: grid; min-width: 0; line-height: 1.4; overflow-wrap: anywhere; }
 small { font: 400 var(--t2)/1.4 var(--font); color: var(--ink-2); }
-.row > .end { font-weight: 600 !important; }
+.row > .end { flex: none; font-weight: 600 !important; }
 em { width: 1.125rem; }
 .drop { min-height: 3.125rem; color: var(--alert-ink); }
 .add { background: rgb(255 255 255 / .7); }

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { nearest, thin, trimBlank } from '../src/data/history'
+import { breakGaps, nearest, thin, trimBlank } from '../src/data/history'
 import type { Column, History } from '../src/types'
 
 function make(n: number, own: Partial<History> = {}): History {
@@ -34,6 +34,16 @@ test('查找与指定时刻最接近的数据点', () => {
   const t = [0, 3, 6, 9]
   expect([-5, 1, 2, 4.4, 4.6, 99].map(at => nearest(t, at))).toEqual([0, 0, 1, 1, 2, 3])
   expect(nearest([7], 100)).toBe(0)
+})
+
+test('整段时间无数据时在两端断开，零星缺失不断开', () => {
+  const t = [0, 5, 10, 15, 100, 105, 110], h = breakGaps(make(7, { t }))
+  expect(h.t).toEqual([0, 5, 10, 15, 20, 95, 100, 105, 110])
+  expect(h.T).toEqual([0, 1, 2, 3, null, null, 4, 5, 6])
+  for (const c of [h.u[7], h.out.G, h.set.T, h.truth.soil]) expect(c.length).toBe(h.t.length)
+  const few = make(5, { t: [0, 1, 4, 5, 6] })
+  expect(breakGaps(few)).toBe(few)
+  expect(breakGaps(make(0)).t).toEqual([])
 })
 
 test('去除开头无数据的部分', () => {

@@ -65,11 +65,11 @@ export function film(days = 3): Film {
   let id = 0
   /** 检测到突变后派车 */
   const visit = (t: number, zone: number, rh: number, before: number, jumped?: number) => {
-    const x = SPOT[zone - 1], go = x / 18
+    const x = SPOT[zone - 1], go = x / 18, end = t + Math.ceil(go) + 4                       // end：收到测量结果，此前小车在原处待命
     if (jumped !== undefined) events.push({ t, type: 'doubt', zone, jump: jumped })
     id++
-    car.push([t, 0, 0.3, 'drive', zone, id], [t + go, x, 0, 'align', zone, id], [t + go + 0.5, x, 0, 'measure', zone, id], [t + go + 3.5, x, -0.3, 'back', 0, 0], [t + 2 * go + 3.5, 0, 0, 'dock', 0, 0])
-    events.push({ t: t + Math.ceil(go) + 4, type: 'check', zone, rh, co2: 12, before, after: rh })
+    car.push([t, 0, 0.3, 'drive', zone, id], [t + go, x, 0, 'align', zone, id], [t + go + 0.5, x, 0, 'measure', zone, id], [t + go + 3.5, x, 0, 'idle', 0, 0], [end, x, -0.3, 'back', 0, 0], [end + go, 0, 0, 'dock', 0, 0])
+    events.push({ t: end, type: 'check', zone, rh, co2: 12, before, after: rh })
   }
   for (let d = days - 1; d > 0; d--) visit(last - d * DAY + 400 + 90 * (d % 3), 1 + d % 4, [3.1, 0.6, -0.4, 0.8][d % 4], [2.4, 0.3, 0.1, 0.6][d % 4])
   visit(last + 573, 2, 6.47, 0.49, 4)

@@ -57,6 +57,27 @@ describe('断线重连', () => {
     expect(FakeSocket.now.sent.at(-1)).toBe('{"house":"3"}')
   })
 
+  test('长时间未收到任何消息时，判定连接已失效并重连；旧版后端没有心跳，不作判断', () => {
+    const s = open(), beat = () => FakeSocket.now.onmessage({ data: '{"topic":"beat"}' }), at = () => [FakeSocket.all.length, links.at(-1)!.up]
+    FakeSocket.now.hello()
+    vi.advanceTimersByTime(300_000)
+    expect(at()).toEqual([1, true])                              // 1.1.1 之前的后端
+    for (let i = 0; i < 10; i++) { beat(); vi.advanceTimersByTime(15_000) }
+    expect(at()).toEqual([1, true])
+    vi.advanceTimersByTime(25_000)
+    expect(at()).toEqual([2, false])
+    FakeSocket.now.hello()
+    vi.setSystemTime(Date.now() + 10_000)
+    s.hurry()
+    expect(at()).toEqual([2, true])
+    vi.setSystemTime(Date.now() + 600_000)                       // 手机休眠期间定时器不运行，返回前台时检查
+    s.hurry()
+    expect(at()).toEqual([3, false])
+    FakeSocket.now.hello()
+    s.close()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   test('重连间隔逐次延长，最长 30 s，连接成功后重置', () => {
     open()
     const waits = Array.from({ length: 8 }, () => {

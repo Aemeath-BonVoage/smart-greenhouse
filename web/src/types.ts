@@ -72,6 +72,8 @@ export interface Alarm {
   t: number; end: number | null // end 为恢复时间
   worst?: number | null; limit?: number | null
   seen: string | null           // 处理人
+  past?: boolean                // 仿真回放历史数据期间产生，仅在推送中出现
+  worse?: boolean               // 仅极值更新，仅在推送中出现
 }
 export interface Rule { on: boolean; limit?: number; minutes?: number }
 export type BotKind = 'none' | 'wecom' | 'dingtalk' | 'feishu'
@@ -82,6 +84,8 @@ export interface Settings {
   alarms: Record<AlarmKind, Rule>
   notify?: { to: BotKind; url: string }                          // 仅对管理员返回
 }
+/** 对设置的修改，仅含修改的项，由后端逐层合并 */
+export type Patch = Partial<Omit<Settings, 'alarms'>> & { alarms?: Partial<Record<AlarmKind, Partial<Rule>>> }
 
 export type NoteKind = 'water' | 'feed' | 'spray' | 'plant' | 'harvest' | 'other'
 export interface NewNote { zone: number; kind: NoteKind; text: string; t: number }
@@ -89,7 +93,7 @@ export interface Note extends NewNote { id: number; who: string }
 
 /** 无需控制器响应的操作，与指令记录在同一张表中 */
 export type Deed =
-  | ({ type: 'settings' } & Partial<Settings>)
+  | ({ type: 'settings' } & Patch)
   | { type: 'member'; do: 'add' | 'role'; name: string; role: Role }
   | { type: 'member'; do: 'password' | 'remove'; name: string }
   | { type: 'firmware'; version: string }
@@ -110,8 +114,11 @@ export interface History {
   out: { T: Column; RH: Column; G: Column }
   set: { T: Column; RH: Column }
   truth: { T: Column; RH: Column; CO2: Column; soil: Column }
+  stats?: Stats                                                  // 1.1.1 之前的后端不提供
 }
-type Range = [low: number, mean: number, high: number]
+export type Range = [low: number, mean: number, high: number]
+/** 由合并前的逐分钟数据统计，湿度和 CO₂ 使用校正值。wet：湿度超限的分钟数；on：各设备的运行分钟数 */
+export interface Stats { T: Range | null; RH: Range | null; CO2: Range | null; soil: Range | null; wet: number; on: number[] }
 /** minutes 为 0 表示该分区全天无数据，此时三个范围均为 null */
 export interface DayZone { minutes: number; T: Range | null; RH: Range | null; CO2: Range | null; wet: number; light: number; hours: number[] }
 /** 日报。day 为日序号，即 t / 1440 取整 */
@@ -128,6 +135,8 @@ export type Message = { house?: string } & (
   | { topic: 'command'; data: CommandRecord }
   | { topic: 'online'; data: Online }
   | { topic: 'settings'; data: Settings }
+  | { topic: 'note'; data: Note | { id: number; gone: true } }
+  | { topic: 'house'; data: { id: string; gone?: true } }
 )
 
 // ---- 演示录像 public/demo.json ----

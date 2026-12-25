@@ -1,5 +1,5 @@
 import type {
-  Act, Alarm, Command, CommandRecord, DayReport, Firmware, History, HouseEvent, HouseItem, Member, Message, NewNote, Note, Role, Settings, SimCommand, Snapshot,
+  Act, Alarm, Command, CommandRecord, DayReport, Firmware, History, HouseEvent, HouseItem, Member, Message, NewNote, Note, Patch, Role, Settings, SimCommand, Snapshot,
 } from '../types'
 
 /** 连接状态。retryAt：下次重连时刻（毫秒），未断开或正在连接时为 null */
@@ -36,7 +36,7 @@ export interface Source {
   send(c: Command): Promise<number>
   settings(): Promise<Settings>
   /** 仅提交修改的项，返回完整设置 */
-  change(s: Partial<Settings>): Promise<Settings>
+  change(s: Patch): Promise<Settings>
   /** 向当前配置的群机器人发送测试消息，失败时 why 为原因 */
   tryNotify(): Promise<{ ok: boolean; why: string | null }>
   notes(before?: number): Promise<Note[]>

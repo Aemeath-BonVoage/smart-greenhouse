@@ -12,6 +12,7 @@ import PlanEditor from '../components/PlanEditor.vue'
 import SayResult from '../components/SayResult.vue'
 import { vBlock } from '../lib/block'
 import { useCommand } from '../lib/command'
+import { guardText } from '../lib/devices'
 import { ago, fmt } from '../lib/format'
 import { modeOf, MODES } from '../lib/plan'
 import { carText } from '../lib/words'
@@ -25,10 +26,10 @@ const auto = useCommand(), car = useCommand()
 const editing = ref(false), device = ref<Device>('heat'), sheet = ref(false)
 
 /** 由报警详情跳转而来时直接打开对应设备 */
-onMounted(() => {
+onMounted(async () => {
   const want = route.query.device as Device
   if (!DEVICES.includes(want) || !house.state) return
-  router.replace('/control')
+  await router.replace('/control')                               // 弹窗会写入一条历史记录，须在地址更新后打开，否则返回时弹窗再次出现
   open(want)
 })
 function open(d: Device) {
@@ -43,7 +44,7 @@ const mean = (f: 'T' | 'RHfix') => {
 const hands = computed(() => (house.state?.zones ?? []).reduce((n, z) => n + DEVICES.filter((_, i) => z.manual >> i & 1).length, 0))
 const checked = (zone: number) => {
   const e = house.events.list.find(x => x.type === 'check' && x.zone === zone)
-  return e ? `${ago((house.now ?? e.t) - e.t)}校准` : '暂无校准记录'
+  return e ? `${ago(house.time - e.t)}校准` : !house.events.loaded ? '' : house.events.end ? '暂无校准记录' : '近期无校准记录'
 }
 </script>
 
@@ -73,7 +74,7 @@ const checked = (zone: number) => {
       </div>
       <section class="devices">
         <header class="sheet"><h2>设备</h2><PickOne v-model="house.zone" label="分区" :options="zones" />
-          <p v-if="house.state.zones[house.zone - 1].guard" class="problem small"><AppIcon name="guard" :size="20" />安全保护生效中，手动控制暂不可用</p>
+          <p v-if="house.state.zones[house.zone - 1].guard" class="problem small"><AppIcon name="guard" :size="20" />{{ guardText(house.state.zones[house.zone - 1]) }}</p>
           <p v-else-if="house.state.zones[house.zone - 1].lost" class="soft small"><AppIcon name="lost" :size="20" />传感器通信中断，设备保持中断前的开度</p>
         </header>
         <ul class="list"><DeviceRow v-for="d in DEVICES" :key="d" :z="house.state.zones[house.zone - 1]" :device="d" @open="open(d)" /></ul>

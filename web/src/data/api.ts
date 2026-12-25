@@ -30,7 +30,7 @@ export function createApi(base: () => string, token: () => string | null, expire
     const r = await ask(method, path, body, open, patience)
     if (r.status === 204) return undefined as T
     const reply = await r.json().catch(() => undefined) as T | undefined
-    if (reply === undefined) throw new Refused('该地址不是智慧大棚服务器，请检查')
+    if (reply === undefined) throw new Refused('该地址不是智慧大棚服务器')
     return reply
   }
 

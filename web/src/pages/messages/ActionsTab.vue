@@ -12,7 +12,7 @@ import type { CommandRecord } from '../../types'
 const house = useHouse()
 /** 控制器从未连接时没有大棚时间，使用本机时间 */
 const at = (r: CommandRecord) => r.t ?? localMinutes(new Date(r.time))
-const days = computed(() => byDay(house.commands.list, at)), today = computed(() => dayOf(house.now ?? localMinutes()))
+const days = computed(() => byDay(house.commands.list, at)), today = computed(() => dayOf(house.time))
 </script>
 
 <template>

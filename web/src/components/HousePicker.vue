@@ -16,7 +16,7 @@ function brief(h: HouseItem) {
   const ok = h.state?.zones.filter(z => !z.lost) ?? [], mean = (k: 'T' | 'RHfix') => ok.reduce((a, z) => a + z[k], 0) / ok.length
   return !h.online.esp32 ? '控制器离线' : ok.length ? `${fmt.T(mean('T'))}　${fmt.RH(mean('RHfix'))}` : '暂无数据'
 }
-watch([() => house.link.up, open], () => { if (house.link.up) house.refreshHouses() }, { immediate: true })                // 新大棚接入时没有推送，打开页面或选择列表时主动查询
+watch([() => house.link.up, open], () => { if (house.link.up) house.refreshHouses() }, { immediate: true })                // 其他大棚的状态不推送，打开页面或选择列表时查询
 function pick(id: string) {
   house.pick(id)
   open.value = false

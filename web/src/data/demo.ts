@@ -2,7 +2,7 @@
 import { pending } from '../lib/alarms'
 import { DAY, dayOf, localMinutes } from '../lib/format'
 import { slotAt } from '../lib/plan'
-import { type BootReason, type CarRow, type Command, DEVICES, type FilmFile, type Info, type Settings, type SimCommand, type Slot, type State } from '../types'
+import { type AlarmKind, type BootReason, type CarRow, type Command, DEVICES, type FilmFile, type Info, type Patch, type SimCommand, type Slot, type State } from '../types'
 import { toCsv } from './csv'
 import { DemoDesk } from './desk'
 import { carAt, HOUSE, moveTo, Recording, unpack } from './replay'
@@ -99,7 +99,7 @@ export class DemoSource extends DemoDesk implements Source {
       alarms: (await this.alarms()).filter(a => a.end === null || !a.seen),
     }
   }
-  async history(zone: number, from: number, to: number) { return this.tape.history(zone, from, Math.min(to, this.now)) }
+  async history(zone: number, from: number, to: number) { return this.tape.history(zone, from, Math.min(to, this.now), undefined, this.book.alarms.wet.limit) }
   async days(from: number, to: number) { return this.tape.days(from, to, this.now, this.book.alarms.wet.limit ?? 90) }
   async csv(from: number, to: number) {
     const till = Math.min(to, this.now)
@@ -114,9 +114,11 @@ export class DemoSource extends DemoDesk implements Source {
     this.handle(some.map(a => a.id))
     for (const a of some) this.on?.message({ topic: 'alarm', data: this.mark(a) })
   }
-  async change(s: Partial<Settings>) {
-    Object.assign(this.book, structuredClone(s))
-    this.record({ type: 'settings', ...s })
+  async change(s: Patch) {
+    const c = JSON.parse(JSON.stringify(s)) as Patch, { alarms = {}, ...rest } = c             // 传入的可能是响应式对象，不能使用 structuredClone
+    Object.assign(this.book, rest)
+    for (const [k, r] of Object.entries(alarms)) Object.assign(this.book.alarms[k as AlarmKind], r)
+    this.record({ type: 'settings', ...c })
     this.on?.message({ topic: 'settings', data: structuredClone(this.book) })
     return this.settings()
   }
@@ -133,6 +135,7 @@ export class DemoSource extends DemoDesk implements Source {
     else if (c.type === 'auto') this.hands.clear()
     else if (c.type === 'device') {
       const key = `${c.zone - 1}/${DEVICES.indexOf(c.device)}`
+      if (c.value != null && this.tape.state(this.now).zones[c.zone - 1].lost) return '该分区通信中断，设备无法控制'
       if (c.value == null) this.hands.delete(key)
       else this.hands.set(key, { value: c.value, until: c.minutes ? Math.floor(this.now) + c.minutes : Infinity })
     } else if (c.type === 'update') this.upgrade()

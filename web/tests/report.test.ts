@@ -39,7 +39,7 @@ test('由录像计算日报：统计截至当前时刻，不含通信中断时�
 })
 
 test('平均、最低与最高值忽略缺失数据', () => {
-  expect(summary([null, 10, 20, null, 30])).toEqual({ mean: 20, low: 10, high: 30 })
+  expect(summary([null, 10, 20, null, 30])).toEqual([10, 20, 30])
   expect(summary([null, null])).toBeNull()
 })
 
@@ -47,6 +47,14 @@ test('合并后的历史数据仍按实际时间计算运行时长', () => {
   expect(minutesOn([0, 1, 2, 3], [0, 0.3, 1, 0])).toBe(2)
   expect(minutesOn([0, 3, 6, 9], [0, 0.3, 1, null])).toBe(6)
   expect(minutesOf([0, 1, 2], [84, 85.6, null], v => v > 85.5)).toBe(1)
+  expect(minutesOn([0, 1, 2, 500, 501], [1, 1, 1, 1, 0])).toBe(4)                           // 中间缺失的时段不计入
+})
+
+test('全天通信中断的分区计入用量，不计入温湿度', () => {
+  const lost = zone({ minutes: 0, T: null, RH: null, CO2: null, light: 0, hours: [3, 0, 0, 0, 0, 0, 0, 0] })
+  const s = daySum({ day: 1, zones: [zone({ hours: [2, 0, 0, 0, 0, 0, 0, 0] }), lost, zone(), zone()] }, 0, book)!
+  expect(s.power).toBeCloseTo(5 * 220 * 96 / 1000)
+  expect(s.T).toEqual([12, 16, 22])
 })
 
 test('导出表格：带 BOM，各行列数一致，通信中断处为空，名称含逗号或引号时正确转义', () => {

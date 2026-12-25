@@ -15,7 +15,7 @@ import { NAME } from '../../lib/devices'
 import { DAY, dayOf, fmt, hm, long, md, num, when } from '../../lib/format'
 import { useHistory } from '../../lib/history'
 import { saveText } from '../../lib/save'
-import { minutesOf, minutesOn, summary } from '../../lib/summary'
+import { stepOf } from '../../lib/summary'
 import { timeTicks } from '../../lib/ticks'
 import { say } from '../../lib/toast'
 import { eventText } from '../../lib/words'
@@ -30,7 +30,7 @@ const spans = [{ value: 360, text: '6 小时' }, { value: DAY, text: '1 天' }, 
 const minutes = ref(DAY), end = ref<number | null>(null)         // end：显示范围的终点，null 表示跟随当前时刻
 watch(minutes, () => { end.value = null })
 const until = computed(() => end.value ?? house.now ?? 0)
-const { data, full, wrong, load } = useHistory(() => (house.now === null ? null : { key: `${house.zone}/${minutes.value}/${end.value}`, zone: house.zone, from: until.value - minutes.value, to: until.value }))
+const { data, wrong, load } = useHistory(() => (house.now === null ? null : { key: `${house.zone}/${minutes.value}/${end.value}`, zone: house.zone, from: until.value - minutes.value, to: until.value }))
 function turn(by: number) {
   const to = until.value + by * minutes.value
   end.value = to >= (house.now ?? 0) ? null : to
@@ -44,8 +44,8 @@ onBeforeUnmount(() => size.disconnect())
 
 const t = computed(() => data.value?.t ?? []), from = computed(() => t.value[0] ?? 0), to = computed(() => Math.max(from.value + 1, t.value.at(-1) ?? 0))
 const x = computed(() => { const [a, k] = [from.value, (width.value - LEFT - RIGHT) / (to.value - from.value)]; return (m: number) => LEFT + (m - a) * k })
-const axis = computed(() => timeTicks(from.value, to.value, Math.max(3, Math.floor(width.value / 88)), house.now ?? to.value))
-const merged = computed(() => (t.value.length > 1 ? Math.round(t.value[1] - t.value[0]) : 1))
+const axis = computed(() => timeTicks(from.value, to.value, Math.max(3, Math.floor(width.value / 88)), house.time))
+const merged = computed(() => Math.round(stepOf(t.value)))
 
 // 光标记录时刻而非数据点序号，数据推进时位置不变
 const at = ref<number | null>(null)
@@ -67,10 +67,11 @@ const charts = computed(() => {
     { name: '土壤水分/%', digits: 0, least: 12, high: 84, lines: [line('土壤水分', FIXED, h.soil)] },
   ]
 })
-/** 各图的统计值，使用未合并的数据计算 */
-const sums = computed(() => { const h = full.value; return h ? [h.RHfix, h.T, h.CO2fix, h.soil].map(summary) : [] })
-const over = computed(() => (full.value && house.wetLimit !== null ? minutesOf(full.value.t, full.value.RHfix, v => v > house.wetLimit!) : null))
-const opened = computed(() => (full.value ? full.value.u.map(u => minutesOn(full.value!.t, u)) : []))
+/** 各图的统计值，由后端按逐分钟数据计算 */
+const stats = computed(() => data.value?.stats ?? null)
+const sums = computed(() => { const s = stats.value; return s ? [s.RH, s.T, s.CO2, s.soil] : [] })
+const over = computed(() => (stats.value && house.wetLimit !== null ? stats.value.wet : null))
+const opened = computed(() => stats.value?.on ?? [])
 
 // 在湿度图顶部标记该分区的报警、校准与通信中断。事件不足时向前加载
 interface Mark { t: number; icon: IconName; text: string; tone: string }
@@ -99,7 +100,7 @@ async function save() {
 }
 
 /** 供屏幕阅读器使用的说明 */
-const spoken = computed(() => `${when(t.value[shown.value], house.now)}，` + charts.value.map(c => `${c.name.split('/')[0]} ${num(c.lines.at(-1)!.values[shown.value], c.digits)}`).join('，'))
+const spoken = computed(() => `${when(t.value[shown.value], house.time)}，` + charts.value.map(c => `${c.name.split('/')[0]} ${num(c.lines.at(-1)!.values[shown.value], c.digits)}`).join('，'))
 </script>
 
 <template>
@@ -112,7 +113,7 @@ const spoken = computed(() => `${when(t.value[shown.value], house.now)}，` + ch
       <button v-block="session.away" class="btn save" :disabled="saving" @click="save"><AppIcon name="save" :size="20" />{{ saving ? '正在导出' : '导出表格' }}</button>
     </header>
     <template v-if="charts.length">
-      <p class="time"><time class="figure even">{{ when(t[shown], house.now) }}</time><span v-if="near" class="near"><AppIcon :name="near.icon" :size="18" />{{ near.text }}</span><span v-else class="soft small">{{ i >= 0 ? '光标处' : end === null ? '最新' : '' }}</span><span v-if="merged > 1 && !wrong" class="soft small note">{{ long(merged) }}平均值</span><button v-if="i >= 0" class="back" @click="at = null">{{ end === null ? '回到最新' : '回到末尾' }}</button></p>
+      <p class="time"><time class="figure even">{{ when(t[shown], house.time) }}</time><span v-if="near" class="near"><AppIcon :name="near.icon" :size="18" />{{ near.text }}</span><span v-else class="soft small">{{ i >= 0 ? '光标处' : end === null ? '最新' : '' }}</span><span v-if="merged > 1 && !wrong" class="soft small note">{{ long(merged) }}平均值</span><button v-if="i >= 0" class="back" @click="at = null">{{ end === null ? '回到最新' : '回到末尾' }}</button></p>
       <input class="sr" type="range" aria-label="选择时刻" :aria-valuetext="spoken" :min="0" :max="t.length - 1" :value="shown" @input="at = t[+($event.target as HTMLInputElement).value]" @blur="at = null">
 
       <div class="plots" @pointermove="point" @pointerdown="point" @pointercancel="at = null" @pointerleave="$event.pointerType === 'mouse' && (at = null)">
@@ -120,10 +121,10 @@ const spoken = computed(() => `${when(t.value[shown.value], house.now)}，` + ch
           <div class="rail">
             <h2>{{ c.name }}</h2>
             <dl class="even"><div v-for="l in c.lines" :key="l.name"><dt><i :style="{ background: l.color }" />{{ l.name }}</dt><dd>{{ num(l.values[shown], c.digits) }}</dd></div></dl>
-            <p v-if="sums[n]" class="sum even">平均 {{ num(sums[n]!.mean, c.digits) }}，{{ num(sums[n]!.low, c.digits) }}～{{ num(sums[n]!.high, c.digits) }}<span v-if="n === 0 && over !== null">超限 {{ long(over) }}</span></p>
+            <p v-if="sums[n]" class="sum even">平均 {{ num(sums[n]![1], c.digits) }}，{{ num(sums[n]![0], c.digits) }}～{{ num(sums[n]![2], c.digits) }}<span v-if="n === 0 && over !== null">超限 {{ long(over) }}</span></p>
           </div>
           <div>
-            <p v-if="n === 0" class="marks"><span v-for="m in marks" :key="m.t + m.icon" :class="m.tone" :style="{ left: `${x(m.t)}px` }" :title="`${when(m.t, house.now)} ${m.text}`"><AppIcon :name="m.icon" :size="14" /></span></p>
+            <p v-if="n === 0" class="marks"><span v-for="m in marks" :key="m.t + m.icon" :class="m.tone" :style="{ left: `${x(m.t)}px` }" :title="`${when(m.t, house.time)} ${m.text}`"><AppIcon :name="m.icon" :size="14" /></span></p>
             <LineChart v-if="width" :lines="c.lines" :t="t" :x="x" :width="width - RIGHT" :height="c.high" :least="c.least" :digits="c.digits" :at="i" :rules="c.rules" />
           </div>
         </section>

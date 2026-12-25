@@ -28,6 +28,8 @@ const busyWith = (type: 'door' | 'splash') => {
   return house.acts.filter(a => a.type === type && a.from <= t && t < a.to).map(a => a.zone)
 }
 const doors = computed(() => busyWith('door')), wet = computed(() => busyWith('splash'))
+/** 小车离线后停留在最近一次的位置，不再显示行驶和测量动画 */
+const car = computed(() => (house.car && !house.online.car ? { ...house.car, v: 0, state: 'idle' as const } : house.car))
 const names = computed(() => (house.state?.zones ?? []).map((_, i) => house.name(i + 1)))
 const bad = computed(() => (house.state?.zones ?? []).map((z, i) => troubles(z, i + 1, house.active)))
 const limit = computed(() => house.wetLimit ?? 100)
@@ -59,8 +61,8 @@ onBeforeUnmount(() => size.disconnect())
 <template>
   <div v-if="house.state" class="overview" :class="{ dark: stage.dark && !stage.flat, flat: stage.flat }">
     <div class="picture">
-      <HousePlan v-if="stage.flat" class="scene" :state="house.state" :car="house.car" :zone="house.zone" :bad="bad" :names="names" :limit="limit" @pick="house.zone = $event" />
-      <HouseView v-else class="scene" :state="house.state" :car="house.car" :zone="house.zone" :view="stage.view" :pad="pad" :doors="doors" :wet="wet" :bad="bad" :names="names" :limit="limit"
+      <HousePlan v-if="stage.flat" class="scene" :state="house.state" :car="car" :zone="house.zone" :bad="bad" :names="names" :limit="limit" @pick="house.zone = $event" />
+      <HouseView v-else class="scene" :state="house.state" :car="car" :zone="house.zone" :view="stage.view" :pad="pad" :doors="doors" :wet="wet" :bad="bad" :names="names" :limit="limit"
         @pick="house.zone = $event" @dark="stage.dark = $event" @fail="stage.flat = true"
         @touched="stage.view !== 'car' && (stage.view = null)" />
       <div ref="clock" class="when">
@@ -133,7 +135,7 @@ onBeforeUnmount(() => size.disconnect())
   .picture .views { display: none; }
   .when { top: 1.25rem; left: 7.75rem; }
   .when time { font-size: var(--t6); }
-  .story { position: absolute; top: 1.25rem; left: calc(50% + 6.5rem); translate: -50%; margin: 0; --taken: 41rem; }       /* taken：左侧时间与右侧状态栏占用的宽度 */
+  .story { position: absolute; top: 1.25rem; left: calc(50% + 5.625rem); translate: -50%; margin: 0; --taken: 42.75rem; }       /* taken：左侧时间与右侧状态栏占用的宽度，后者按“控制器离线”计 */
   .over { position: absolute; inset: auto 1.25rem 1.25rem; margin: 0; pointer-events: none; }
   .over > .dock, .tools > * { pointer-events: auto; }
   .tools { display: flex; align-items: center; gap: var(--s3); }
@@ -145,5 +147,5 @@ onBeforeUnmount(() => size.disconnect())
 }
 @media (max-width: 959px) and (orientation: landscape) { .picture { height: max(15rem, 100dvh - 4.75rem - var(--edge-bottom)); } }       /* 横屏：场景延伸至导航栏 */
 @media (max-width: 1239px) { .sunny { display: none; } }
-@media (min-width: 960px) and (max-width: 1239px) { .story { left: calc(50% + 2.75rem); --taken: 33.5rem; } }
+@media (min-width: 960px) and (max-width: 1239px) { .story { left: calc(50% + 1.875rem); --taken: 35.25rem; } }
 </style>

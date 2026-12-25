@@ -21,7 +21,7 @@ const house = useHouse(), session = useSession()
 const rules = computed(() => house.settings?.alarms), busy = ref(false)
 const open = ref(false), kind = ref<AlarmKind>('cold'), limit = ref(0), minutes = ref(0)
 
-const put = (k: AlarmKind, r: Partial<Rule>) => house.change({ alarms: { ...rules.value!, [k]: { ...rules.value![k], ...r } } })
+const put = (k: AlarmKind, r: Partial<Rule>) => house.change({ alarms: { [k]: r } })
 async function flip(k: AlarmKind, on: boolean) {
   if (!on && ['cold', 'hot', 'guard', 'offline'].includes(k)
     && !(await ask({ title: `关闭“${ALARMS[k].name}”报警？`, text: '关闭后，该类异常不再提醒，也不再记录。', yes: '关闭', bad: true }))) return
@@ -41,6 +41,7 @@ async function save() {
   busy.value = false
 }
 const usual = computed(() => ALARMS[kind.value].usual!)
+const edited = computed(() => limit.value !== (usual.value.limit ?? 0) || minutes.value !== (usual.value.minutes ?? 0))
 </script>
 
 <template>
@@ -64,7 +65,7 @@ const usual = computed(() => ALARMS[kind.value].usual!)
         <div v-if="usual?.minutes" class="row"><span>{{ kind === 'offline' ? '离线超过' : '持续' }}</span>
           <NumStep v-model="minutes" class="end" label="持续时间" unit="分钟" :min="1" :max="kind === 'offline' ? 60 : 180" :step="kind === 'offline' ? 1 : 5" /></div>
       </div>
-      <button v-if="usual && (limit !== (usual.limit ?? 0) || minutes !== (usual.minutes ?? 0))" class="btn" @click="limit = usual.limit ?? 0; minutes = usual.minutes ?? 0">恢复默认值：{{ ALARMS[kind].range ? ALARMS[kind].say(usual.limit) : '' }}{{ ALARMS[kind].range && usual.minutes ? '，' : '' }}{{ usual.minutes ? `${usual.minutes} 分钟` : '' }}</button>
+      <button v-if="usual" class="btn" :style="{ visibility: edited ? undefined : 'hidden' }" @click="limit = usual.limit ?? 0; minutes = usual.minutes ?? 0">恢复默认值：{{ ALARMS[kind].range ? ALARMS[kind].say(usual.limit) : '' }}{{ ALARMS[kind].range && usual.minutes ? '，' : '' }}{{ usual.minutes ? `${usual.minutes} 分钟` : '' }}</button>
       <template #foot><button v-block="session.whyOwner" class="btn main" :disabled="busy" @click="save">保存</button></template>
     </SheetBox>
   </SubPage>

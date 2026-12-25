@@ -1,22 +1,23 @@
 <!-- “我的”：宽屏为左侧目录、右侧内容，手机端分级显示 -->
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import AppIcon, { type IconName } from '../components/AppIcon.vue'
 import PickOne from '../components/PickOne.vue'
 import { fresh } from '../lib/app'
 import { ask } from '../lib/ask'
 import { LEVELS, type Level } from '../lib/sensor'
-import { useSpot } from '../lib/wide'
+import { useSpot, wide } from '../lib/wide'
 import { ROLES } from '../lib/words'
 import { useHouse } from '../stores/house'
 import { useSession } from '../stores/session'
 import { useStage } from '../stores/stage'
 
 interface Item { to: string; text: string; icon: IconName; say?: string; mild?: boolean }
-const house = useHouse(), session = useSession(), stage = useStage(), route = useRoute()
+const house = useHouse(), session = useSession(), stage = useStage(), route = useRoute(), router = useRouter()
 const deep = computed(() => route.path !== '/me')
 useSpot(() => deep.value)
+watch(wide, on => { if (on && !deep.value) router.replace('/me/house') })                    // 由窄屏变为宽屏时，右侧内容区不留空
 
 const sensors = computed(() => {
   const of = (l: Level) => house.sensors.filter(s => s.level === l).length, worst = (['lost', 'old', 'check', 'watch'] as const).find(of)

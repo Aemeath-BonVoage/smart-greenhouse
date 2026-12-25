@@ -54,9 +54,18 @@ describe('录像还原为消息', () => {
     expect([h.t[0], h.t.at(-1), h.t.length]).toEqual([day - 100, day, 101])
     expect(h.soil[50]).toBe(d.zones[0].soil[day - 50 - d.t])
     expect(tape.history(1, 0, d.t + 10).t[0]).toBe(d.t)          // 录像起始时刻之前无数据
+    expect(tape.history(1, d.t - 500, d.t - 1).t).toEqual([])
     const lost = tape.history(1, day + 1200, day + 1230)
     expect(lost.RHfix.map(v => v === null)).toEqual(lost.t.map(t => t >= day + 1203 && t < day + 1225))
     expect(lost.truth.RH.every(v => v !== null)).toBe(true)
+  })
+
+  test('统计值按逐分钟数据计算，不受合并影响', () => {
+    const all = tape.history(4, 0, day + 1439, 100).stats!, z = d.zones[3]
+    expect(all.RH).toEqual([Math.min(...z.RHfix), expect.closeTo(z.RHfix.reduce((s, v) => s + v, 0) / z.RHfix.length, 6), Math.max(...z.RHfix)])
+    expect(all.wet).toBe(z.RHfix.filter(v => v > 90).length)
+    expect(all.on).toEqual(z.u.map(u => u.filter(v => v >= 0.005).length))
+    expect(tape.history(4, 0, day + 1439, 100, 85).stats!.wet).toBe(z.RHfix.filter(v => v > 85).length)
   })
 })
 

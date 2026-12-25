@@ -31,7 +31,7 @@ defineEmits<{ pick: [] }>()
     </dl>
     <ul class="even" aria-label="运行中的设备">
       <li v-for="o in running(z)" :key="o.d"><AppIcon :name="o.d" :size="16" />{{ o.text }}</li>
-      <li v-if="!running(z).length">设备均已关闭</li>
+      <li v-if="!running(z).length">{{ z.lost ? '开度未知' : '设备均已关闭' }}</li>
     </ul>
   </article>
 </template>
@@ -39,8 +39,9 @@ defineEmits<{ pick: [] }>()
 <style scoped>
 article { container-type: inline-size; position: relative; display: grid; grid-template: auto auto auto / 8.25rem minmax(0, 1fr); gap: .125rem var(--s4); padding: .875rem 1.125rem; cursor: pointer; }
 header { grid-column: 1 / -1; display: flex; align-items: baseline; gap: var(--s2); height: 1.75rem; }
-header button { flex: none; font-weight: 650; font-size: var(--t4); white-space: nowrap; }
-header .soft { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+header button { flex: 0 1 auto; font-weight: 650; font-size: var(--t4); }
+header .soft { flex: 0 99 auto; }                                /* 宽度不足时先省略作物名称 */
+header button, header .soft { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 header button::after { content: ""; position: absolute; inset: 0; border-radius: 1.375rem; }
 header button:focus-visible { outline: 0; }
 header button:focus-visible::after { outline: 3px solid var(--gold); outline-offset: -3px; }

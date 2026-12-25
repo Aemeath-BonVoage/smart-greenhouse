@@ -24,8 +24,9 @@ const label = computed(() => {
 /** 通知外层是否显示提示条，以便内容下移 */
 const emit = defineEmits<{ cut: [on: boolean] }>()
 const strip = computed(() => {
-  if (away.value) return `${navigator.onLine ? '服务器连接中断' : '网络不可用'}${house.at ? `，显示${ago((Math.max(tick.value, Date.now()) - house.at) / 60_000).replace(/^\d/, ' $&')}的数据` : ''}`
-  return !house.film && house.link.up && house.ready && house.state && !house.online.esp32 ? `控制器离线，数据更新至${when(house.state.t, house.state.t)}` : ''
+  const upto = house.state && !house.online.esp32 ? `数据更新至${when(house.state.t, house.time)}` : ''              // 控制器离线时，以最近一次上报的时间为准
+  if (away.value) return [navigator.onLine ? '服务器连接中断' : '网络不可用', upto || house.at && `显示${ago((Math.max(tick.value, Date.now()) - house.at) / 60_000).replace(/^\d/, ' $&')}的数据`].filter(Boolean).join('，')
+  return !house.film && house.link.up && house.ready && upto ? `控制器离线，${upto}` : ''
 })
 watch(() => !!strip.value, on => emit('cut', on), { immediate: true })
 </script>
@@ -34,7 +35,7 @@ watch(() => !!strip.value, on => emit('cut', on), { immediate: true })
   <header :class="{ home: route.path === '/', tall: house.story }">
     <div v-lens class="glass bar">
       <Transition name="pop"><RouterLink v-if="house.unseen.length" to="/messages/alarms" class="badge wide" :class="{ mild: house.mild }"><AppIcon name="alarm" :size="16" />{{ house.unseen.length }} 条报警</RouterLink></Transition>
-      <time v-if="route.path !== '/' && house.now !== null" class="figure even wide">{{ when(house.now, house.now) }}</time>
+      <time v-if="route.path !== '/' && house.now !== null" class="figure even wide">{{ when(house.now, house.time) }}</time>
       <p><i :class="label.tone" />{{ label.text }}</p>
     </div>
     <Transition name="pop">
@@ -69,7 +70,8 @@ i { width: .5rem; height: .5rem; border-radius: 50%; background: #3d9a5f; }
   header { top: 1.25rem; right: calc(1.25rem + var(--edge-right)); left: auto; }
   header:not(.home) { grid-auto-flow: column; }
   header:not(.home) .strip { order: -1; }                        /* 普通页面右侧有按钮时排在其左侧 */
-  .home.tall .strip { margin-top: 5rem; }                        /* 顶部卡片展开时移至其下方 */
+  .home.tall .strip { flex-wrap: wrap; width: 14rem; }           /* 顶部卡片展开时，仅占用其右侧的宽度 */
+  .home.tall .strip span { flex: 1 1 8rem; }
   .bar { --thin: .5; }
   .bar .wide { display: inline-flex; }
 }

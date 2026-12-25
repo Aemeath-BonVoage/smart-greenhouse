@@ -5,10 +5,10 @@ import AppIcon from '../../components/AppIcon.vue'
 import ListState from '../../components/ListState.vue'
 import PickOne from '../../components/PickOne.vue'
 import SheetBox from '../../components/SheetBox.vue'
-import { sayError } from '../../data/source'
+import { Refused, sayError } from '../../data/source'
 import { ask } from '../../lib/ask'
 import { vBlock } from '../../lib/block'
-import { dayName, dayOf, fromInput, hm, localMinutes, toInput } from '../../lib/format'
+import { dayName, dayOf, fromInput, hm, toInput } from '../../lib/format'
 import { byDay } from '../../lib/group'
 import { say } from '../../lib/toast'
 import { NOTES } from '../../lib/words'
@@ -18,17 +18,17 @@ import type { Note, NoteKind } from '../../types'
 
 const house = useHouse(), session = useSession()
 watch(() => [house.id, house.link.up], () => { if (house.id) house.notes.reload() }, { immediate: true })
-const now = computed(() => house.now ?? localMinutes())
-const days = computed(() => byDay([...house.notes.list].sort((a, b) => b.t - a.t), n => n.t))
+const now = computed(() => house.time)
+const days = computed(() => byDay(house.notes.list, n => n.t))
 
 const kinds = Object.entries(NOTES).map(([value, k]) => ({ value: value as NoteKind, ...k }))
 const zones = computed(() => [{ value: 0, text: '整棚' }, ...(house.settings?.zones ?? []).map((z, i) => ({ value: i + 1, text: z.name || `${i + 1} 区` }))])
-const need = computed(() => (kind.value === 'other' && !text.value.trim() ? '请填写内容' : !at.value ? '请选择时间' : ''))
+const need = computed(() => (kind.value === 'other' && !text.value.trim() ? '请填写内容' : !at.value ? '请选择时间' : fromInput(at.value) > now.value ? '时间不能晚于当前时间' : ''))
 const open = ref(false), busy = ref(false), kind = ref<NoteKind>('water'), zone = ref(0), text = ref(''), at = ref('')
 /** 各类农事最近一次的日期 */
 const last = (k: NoteKind) => {
   const n = days.value.flatMap(g => g.list).find(x => x.kind === k)
-  return n ? dayName(dayOf(n.t), dayOf(now.value)) : house.notes.loaded ? '无记录' : ''
+  return n ? dayName(dayOf(n.t), dayOf(now.value)) : !house.notes.loaded ? '' : house.notes.end ? '无记录' : '近期无记录'
 }
 function start(k: NoteKind = kind.value) {
   kind.value = k
@@ -47,7 +47,10 @@ async function add() {
 }
 async function drop(n: Note) {
   if (!(await ask({ title: '删除该记录？', text: `${dayName(dayOf(n.t), dayOf(now.value))}的${NOTES[n.kind].name}记录，删除后无法恢复。`, yes: '删除', bad: true }))) return
-  await house.source!.dropNote(n.id).then(() => { house.notes.drop(n.id); session.saved('已删除') }, e => say(sayError(e), true))
+  await house.source!.dropNote(n.id).then(() => { house.notes.drop(n.id); session.saved('已删除') }, e => {
+    if (e instanceof Refused && e.status === 404) house.notes.drop(n.id)                    // 已在其他设备上删除
+    say(sayError(e), true)
+  })
 }
 </script>
 
@@ -81,7 +84,7 @@ async function drop(n: Note) {
     </fieldset>
     <PickOne v-model="zone" class="zones" label="分区" :options="zones" />
     <textarea v-model="text" aria-label="内容" :placeholder="kind === 'other' ? '请填写内容' : '用料、用量等（选填）'" maxlength="500" rows="3" />
-    <div class="list"><label class="row"><span>时间</span><input v-model="at" type="datetime-local" required></label></div>
+    <div class="list"><label class="row"><span>时间</span><input v-model="at" type="datetime-local" :max="toInput(now)" required></label></div>
     <template #foot><button v-block="session.away || need" class="btn main" :disabled="busy" @click="add">保存</button></template>
   </SheetBox>
   </div>

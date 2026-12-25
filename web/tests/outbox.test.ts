@@ -47,7 +47,22 @@ test('响应超时后给出提示，之后到达时仍会更新', async () => {
   expect(steps.at(-1)).toBe('ok')
 })
 
-test('发送失败时给出原因', async () => {
+test('服务器拒绝时给出原因；未收到答复时，执行结果未知', async () => {
+  await new Outbox(async () => { throw new Refused('控制器离线，无法下发指令', 503) }).send(car, show)
+  expect(steps).toEqual(['sending', 'failed 控制器离线，无法下发指令'])
+  steps = []
   await new Outbox(async () => { throw new Refused('无法连接服务器') }).send(car, show)
-  expect(steps).toEqual(['sending', 'failed 无法连接服务器'])
+  expect(steps).toEqual(['sending', 'late 无法连接服务器'])
+})
+
+test('后端判为超时后，控制器的响应到达时更正结果；重复的记录不再处理', async () => {
+  const box = new Outbox(async () => 1)
+  const done = box.send(car, show)
+  await vi.advanceTimersByTimeAsync(100)
+  box.hear(reply(1, false, '控制器响应超时'))
+  await done
+  box.hear(reply(1, false, '控制器响应超时'))
+  box.hear(reply(1, true))
+  box.hear(reply(1, true))
+  expect(steps).toEqual(['sending', 'waiting', 'failed 控制器响应超时', 'ok'])
 })

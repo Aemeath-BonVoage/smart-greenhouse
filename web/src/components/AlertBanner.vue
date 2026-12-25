@@ -38,8 +38,11 @@ p { font-size: var(--t2); color: var(--ink-2); overflow: hidden; text-overflow: 
 .drop-leave-active { transition: translate 220ms ease-in, opacity 220ms ease-in; }
 .drop-enter-from, .drop-leave-to { opacity: 0; translate: -50% -130%; }
 .drop-enter-from { scale: .8; }
-@media (min-width: 960px) {                                     /* 避开总览页顶部居中的事件卡片 */
-  .side { top: 11.25rem; left: auto; right: 1.25rem; translate: none; }
+.cut div { top: calc(var(--head) + 6.5rem); }                   /* 位于连接中断提示条下方 */
+@media (min-width: 960px) {
+  .cut div { top: 4.5rem; }
+  .side, .cut .side { top: 12.75rem; }                          /* 避开总览页顶部的事件卡片和提示条 */
+  .side { left: auto; right: 1.25rem; translate: none; }
   .side.drop-enter-from, .side.drop-leave-to { translate: calc(100% + 1.25rem); }
 }
 </style>

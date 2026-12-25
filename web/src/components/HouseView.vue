@@ -55,7 +55,7 @@ const said = (rh: number, i: number) =>
 
 const update = () => scene?.update(p.state, p.doors, p.wet, (p.bad ?? []).map(b => b.find(x => x.tone === 'bad' || x.tone === 'mild')?.tone ?? null), p.limit ?? 90)
 watch(() => [p.state, p.doors, p.wet, p.bad, p.limit], update)
-watch(() => p.car, c => c && scene?.car(c))
+watch(() => p.car, c => scene?.car(c ?? { t: 0, x: 0, v: 0, state: 'dock', zone: 0, id: 0 }))            // 切换至没有小车数据的大棚时，回到充电点
 watch(() => p.zone, z => scene?.select(z))
 watch(() => [p.view, p.zone] as const, ([view, zone], [old]) => { if (view && (view !== old || view === 'zone')) scene?.look(view, zone) })
 watch(() => p.pad, x => scene?.setPad(x))

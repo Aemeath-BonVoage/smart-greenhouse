@@ -9,6 +9,7 @@ import { ask } from '../../lib/ask'
 import { vBlock } from '../../lib/block'
 import { num, wall, when } from '../../lib/format'
 import { say } from '../../lib/toast'
+import { newer } from '../../lib/version'
 import { BOOT } from '../../lib/words'
 import { useHouse } from '../../stores/house'
 import { useSession } from '../../stores/session'
@@ -27,11 +28,13 @@ async function look() {
   } catch (e) { wrong.value = sayError(e) }
 }
 watch(() => house.link.up, up => { if (up) look() }, { immediate: true })
-const newer = computed(() => !!fresh.value && !!house.info && fresh.value.version !== house.info.version)
+const other = computed(() => !!fresh.value && !!house.info && fresh.value.version !== house.info.version)
+/** 服务器上的固件可能早于当前版本，例如已通过 USB 烧录新版本 */
+const verb = computed(() => (other.value && newer(house.info!.version, fresh.value!.version) ? '降级' : '升级'))
 
 async function start() {
-  const f = fresh.value!
-  if (await ask({ title: `升级至 ${f.version}？`, yes: '升级', text: '升级期间控制器将重启，约 1 分钟内暂停自动控制，设备保持当前开度。升级失败时自动回滚至当前版本。' })) job.start(f.version)
+  const f = fresh.value!, how = verb.value
+  if (await ask({ title: `${how}至 ${f.version}？`, yes: how, text: `${how}期间控制器将重启，约 1 分钟内暂停自动控制，设备保持当前开度。${how}失败时自动回滚至当前版本。` })) job.start(f.version)
 }
 async function upload(e: Event) {
   const input = e.target as HTMLInputElement, file = input.files?.[0]
@@ -53,16 +56,16 @@ const at = computed(() => STEPS.findIndex(s => s.stage === job.stage))
   <SubPage title="控制器" up="/me">
     <template v-if="house.info">
       <div class="list">
-        <p class="row top"><i :class="{ on: sure && house.online.esp32 }"><AppIcon name="chip" :size="28" /></i><span>{{ sure ? (house.online.esp32 ? '在线' : '离线') : '状态未知' }}<small v-if="house.state && !(sure && house.online.esp32)">最近上报 {{ when(house.state.t, house.state.t) }}</small></span></p>
+        <p class="row top"><i :class="{ on: sure && house.online.esp32 }"><AppIcon name="chip" :size="28" /></i><span>{{ sure ? (house.online.esp32 ? '在线' : '离线') : '状态未知' }}<small v-if="house.state && !(sure && house.online.esp32)">最近上报 {{ when(house.state.t, house.time) }}</small></span></p>
         <p class="row"><b>固件版本</b><span class="end even">{{ house.info.version }}</span></p>
         <p class="row"><b>芯片</b><span class="end even">{{ house.info.chip }}</span></p>
         <p class="row"><b>IP 地址</b><span class="end even">{{ house.info.ip }}</span></p>
-        <p class="row"><b>最近重启</b><span class="end even">{{ boot ? `${when(boot.t, house.now)}，` : '' }}{{ BOOT[house.info.boot] ?? house.info.boot }}</span></p>
+        <p class="row"><b>最近重启</b><span class="end even">{{ boot ? `${when(boot.t, house.time)}，` : '' }}{{ BOOT[house.info.boot] ?? house.info.boot }}</span></p>
         <p class="row"><b>巡检小车</b><span class="end">{{ !sure ? '—' : house.online.car ? '在线' : '离线' }}</span></p>
       </div>
 
       <section class="sheet">
-        <h2>{{ job.stage === 'ok' ? '升级完成' : job.busy ? `正在升级至 ${job.to}` : newer ? `新版本 ${fresh!.version}` : '固件升级' }}</h2>
+        <h2>{{ job.busy ? `正在升级至 ${job.to}` : other ? `${verb === '升级' ? '新版本' : '旧版本'} ${fresh!.version}` : job.stage === 'ok' ? '升级完成' : '固件升级' }}</h2>
         <ol v-if="job.busy">
           <li v-for="(s, i) in STEPS" :key="s.stage" :class="{ done: i < at, now: i === at }"><i />{{ s.text }}</li>
         </ol>
@@ -72,10 +75,10 @@ const at = computed(() => STEPS.findIndex(s => s.stage === job.stage))
           <p v-else-if="fresh === undefined && !sure" class="soft">连接服务器后可检查更新</p>
           <i v-else-if="fresh === undefined" class="ghost" />
           <p v-else-if="!fresh" class="soft">服务器上暂无固件</p>
-          <p v-else-if="newer" class="soft even">{{ num(fresh.size / 1_048_576, 1) }} MB，{{ wall(fresh.time) }} 由{{ fresh.who }}上传</p>
+          <p v-else-if="other" class="soft even">{{ num(fresh.size / 1_048_576, 1) }} MB，{{ wall(fresh.time) }} 由{{ fresh.who }}上传</p>
           <p v-else class="soft">当前已是最新版本</p>
           <footer>
-            <button v-if="newer && session.owner" v-block="session.whySend" class="btn main" @click="start">升级至 {{ fresh!.version }}</button>
+            <button v-if="other && session.owner" v-block="session.whySend" class="btn main" @click="start">{{ verb }}至 {{ fresh!.version }}</button>
             <button v-else v-block="session.away" class="btn" @click="look">检查更新</button>
             <label v-if="session.owner" class="btn" :class="{ off: uploading || session.away }"><AppIcon name="update" :size="20" />{{ uploading ? '正在上传' : '上传固件' }}<input class="sr" type="file" accept=".bin" :disabled="uploading || !!session.away" @change="upload"></label>
           </footer>

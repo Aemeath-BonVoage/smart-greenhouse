@@ -5,7 +5,7 @@ import HouseView from '../components/HouseView.vue'
 import OnOff from '../components/OnOff.vue'
 import SheetBox from '../components/SheetBox.vue'
 import TunnelArt from '../components/TunnelArt.vue'
-import { tidyAddress } from '../data/api'
+import { AWAY, tidyAddress } from '../data/api'
 import { Refused, sayError } from '../data/source'
 import { inApp } from '../lib/app'
 import { vLens } from '../lib/lens'
@@ -39,6 +39,7 @@ async function ask() {
   try {
     first.value = await session.fresh()
     reach.value = true
+    if (wrong.value === AWAY) wrong.value = ''
   } catch {
     reach.value = false
   }
@@ -61,7 +62,7 @@ async function submit() {
   if (finding.value) return find()
   if (!reach.value) {
     await ask()
-    if (!reach.value) return void (wrong.value = '无法连接服务器')
+    if (!reach.value) return void (wrong.value = AWAY)
     if (first.value) return                                      // 尚未创建账号时切换为初始化表单
   }
   if (first.value && password.value.length < 8) return void (wrong.value = '密码长度不能少于 8 位')
@@ -75,7 +76,9 @@ async function attempt(job: () => Promise<void>) {
     await job()
   } catch (e) {
     wrong.value = sayError(e)
+    if (wrong.value === AWAY) reach.value = false
     if (e instanceof Refused && e.status === 429) until.value = (now.value = Date.now()) + 60_000
+    if (e instanceof Refused && e.status === 409) await ask()    // 账号已在其他设备上创建，改为登录
   } finally { busy.value = false }
 }
 

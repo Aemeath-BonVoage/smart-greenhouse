@@ -147,7 +147,8 @@ export class HouseScene {
   /** 时间跳变较大时，太阳位置快速过渡 */
   private daylight(dt: number) {
     if (!this.clock) return
-    const { calm } = this.o, minute = calm ? this.clock.jump(this.to.minute) : this.clock.step(this.to.minute, dt)
+    const { calm } = this.o, to = this.to.minute + 1440 * Math.round((this.clock.x - this.to.minute) / 1440)              // 跨越午夜时连续变化，不经过白天
+    const minute = calm ? this.clock.jump(to) : this.clock.step(to, dt)
     const s = skyAt(minute, calm ? this.G.jump(this.to.G) : this.G.step(this.to.G, dt)), { sun, hemi } = this
     this.night = s.night
     if (s.night > 0.6) {                                         // 月光

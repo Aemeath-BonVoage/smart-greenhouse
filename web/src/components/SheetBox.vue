@@ -8,7 +8,11 @@ defineProps<{ title: string; wide?: boolean }>()
 const open = defineModel<boolean>({ required: true })
 const box = useTemplateRef<HTMLDialogElement>('box')
 const live = ref(false)                                          // 内容是否挂载。关闭时待动画结束后卸载
-let leave = () => {}, timer: ReturnType<typeof setTimeout> | undefined
+let leave = () => {}, timer: ReturnType<typeof setTimeout> | undefined, outside = false
+
+/** 按下与松开均在弹层之外时关闭。在输入框内拖选文字至弹层之外时不关闭 */
+const press = (e: PointerEvent) => { outside = e.target === box.value }
+const lift = () => { if (outside) open.value = false }
 
 function sync(on: boolean) {
   clearTimeout(timer)
@@ -29,7 +33,7 @@ onBeforeUnmount(() => { clearTimeout(timer); leave() })
 
 <template>
   <Teleport to="body">
-    <dialog ref="box" class="pane" :class="{ wide }" :aria-label="title" @cancel.prevent="open = false" @click.self="open = false">
+    <dialog ref="box" class="pane" :class="{ wide }" :aria-label="title" @cancel.prevent="open = false" @pointerdown="press" @click.self="lift">
       <div v-if="live" class="in">
         <header><h2>{{ title }}</h2><button class="btn round" aria-label="关闭" @click="open = false"><AppIcon name="close" :size="20" /></button></header>
         <div class="body"><slot /></div>

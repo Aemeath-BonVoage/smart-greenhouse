@@ -5,7 +5,7 @@ import { sayError } from '../data/source'
 import { simOf } from '../lib/acts'
 import { vBlock } from '../lib/block'
 import { useCommand } from '../lib/command'
-import { ago, DAY, dayOf, fmt, num } from '../lib/format'
+import { ago, DAY, fmt, num } from '../lib/format'
 import { useHistory } from '../lib/history'
 import { errorOf, LEVELS, marksOf, offText } from '../lib/sensor'
 import { say } from '../lib/toast'
@@ -54,12 +54,12 @@ const no = computed(() => session.whySend || (house.online.car ? off.value.level
     <p class="figure even big">{{ off.level === 'lost' ? '无数据' : off.level === 'check' ? '待校准' : offText(off.rh) }}</p>
     <p class="soft small">{{ level.say }}</p>
     <dl class="even">
-      <div><dt>上次校准</dt><dd>{{ checked ? ago((house.now ?? 0) - checked.t) : '暂无记录' }}</dd></div>
+      <div><dt>上次校准</dt><dd>{{ checked ? ago(house.time - checked.t) : !house.events.loaded ? '—' : house.events.end ? '暂无记录' : '近期无记录' }}</dd></div>
       <div><dt>估计误差</dt><dd>±{{ fmt.RH(errorOf(z.sd)) }}</dd></div>
       <div><dt>CO₂ 偏差</dt><dd>{{ off.level === 'lost' ? '—' : `${off.co2 > 0 ? '+' : ''}${num(off.co2)} ppm` }}</dd></div>
     </dl>
     <DriftScale v-if="checked?.type === 'check'" :before="checked.before" :after="checked.after" />
-    <ChartBox v-if="trend" title="近 7 日偏差/%RH" :t="trend.t" :lines="trend.lines" :digits="1" :least="4" :high="104" :now="house.now ?? dayOf(0)" :rules="rules" />
+    <ChartBox v-if="trend" title="近 7 日偏差/%RH" :t="trend.t" :lines="trend.lines" :digits="1" :least="4" :high="104" :now="house.time" :rules="rules" />
     <p v-else-if="wrong" class="soft small">趋势加载失败：{{ wrong }}</p>
     <i v-else class="ghost" />
     <footer v-if="session.hands">

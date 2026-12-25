@@ -17,13 +17,13 @@ function used(z: DayZone, s: Settings) {
   return { power: (h('heat') * r.heat + h('lamp') * r.lamp) * m2 / 1000, water: (h('drip') * r.drip + h('mist') * r.mist) * m2, gas: h('co2') * r.co2 * m2 / 1000 }
 }
 
-/** zone 为 0 时统计整棚：温湿度按分钟数加权平均，用量求和 */
+/** zone 为 0 时统计整棚：温湿度按分钟数加权平均，用量求和。全天通信中断的分区无温湿度数据，设备仍可能运行，计入用量 */
 export function daySum(d: DayReport, zone: number, s: Settings): DaySum | null {
-  const some = d.zones.map((z, i) => ({ z, n: i + 1 })).filter(x => x.z.minutes > 0 && (!zone || x.n === zone))
+  const mine = d.zones.map((z, i) => ({ z, n: i + 1 })).filter(x => !zone || x.n === zone), some = mine.filter(x => x.z.minutes > 0)
   if (!some.length) return null
   const minutes = some.reduce((a, x) => a + x.z.minutes, 0)
   const range = (k: 'T' | 'RH' | 'CO2') => [Math.min(...some.map(x => x.z[k]![0])), some.reduce((a, x) => a + x.z[k]![1] * x.z.minutes, 0) / minutes, Math.max(...some.map(x => x.z[k]![2]))]
-  const top = some.reduce((a, b) => (b.z.wet > a.z.wet ? b : a)), all = some.map(x => used(x.z, s))
+  const top = some.reduce((a, b) => (b.z.wet > a.z.wet ? b : a)), all = mine.map(x => used(x.z, s))
   const total = (k: 'power' | 'water' | 'gas') => all.reduce((a, u) => a + u[k], 0)
   return {
     T: range('T'), RH: range('RH'), CO2: range('CO2'), wet: top.z.wet, worst: top.n, light: some.reduce((a, x) => a + x.z.light, 0) / some.length,

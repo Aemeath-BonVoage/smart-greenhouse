@@ -5,7 +5,7 @@ import { nextTick } from 'vue'
 import { Refused, type Listener, type Source } from '../src/data/source'
 import { useHouse } from '../src/stores/house'
 import { useUpgrade } from '../src/stores/upgrade'
-import type { Alarm, CommandRecord, HouseItem, Info, Message, Snapshot, State } from '../src/types'
+import type { Alarm, CommandRecord, HouseEvent, HouseItem, Info, Message, Note, SimCommand, Snapshot, State } from '../src/types'
 import { fakeBrowser } from './browser'
 import { film } from './film'
 
@@ -19,7 +19,7 @@ let on: Listener, box: ReturnType<typeof fakeBrowser>
 function start(own: Partial<Source> = {}) {
   const source = {
     open: (l: Listener) => { on = l; return () => {} }, enter: vi.fn(), houses: async () => [item('1'), item('2')], state: async () => snap(100),
-    settings: async () => film(1).settings, events: async () => [], alarms: async () => [], commands: async () => [], seen: async () => {}, ...own,
+    settings: async () => film(1).settings, events: async () => [], alarms: async () => [], commands: async () => [], seen: async () => {}, sim: async () => {}, ...own,
   } as unknown as Source
   const house = useHouse()
   house.start(source)
@@ -83,13 +83,239 @@ describe('数据补齐', () => {
     expect([start().house.houses, useHouse().state]).toEqual([null, null])
   })
 
-  test('时间回退表示重新开始，清除原有事件与报警', async () => {
-    const { house } = start()
+  test('时间回退表示重新开始，清除原有事件与报警；已打开的农事记录重新获取', async () => {
+    const notes = vi.fn(async () => [{ id: 4, t: 10 } as Note])
+    const { house } = start({ notes })
     up()
     await settle()
     push({ house: '1', topic: 'event', data: { t: 99, n: 8, type: 'lost', zone: 1 } })
     push({ house: '1', topic: 'state', data: at(20) })
     expect(house.events.list).toEqual([])
+    await settle()
+    expect(notes).not.toHaveBeenCalled()
+
+    house.notes.reload()
+    await settle()
+    push({ house: '1', topic: 'state', data: at(5) })
+    await settle()
+    expect([house.notes.list.map(n => n.id), house.notes.loaded, notes.mock.calls.length]).toEqual([[4], true, 2])
+  })
+
+  test('离线期间已处理、已恢复或已清除的报警，连接后不再列为未处理', async () => {
+    const old = [alarm(3), { ...alarm(5), end: 95 }, { ...alarm(7), seen: '他人', end: 95 }]
+    box.local.setItem('gh-houses', JSON.stringify([item('1')]))
+    box.local.setItem('gh-last-1', JSON.stringify({ at: 5000, state: at(50), info: null, settings: null, alarms: old, online }))
+    const { house } = start({ state: async () => snap(100, [alarm(11)]), alarms: async () => [alarm(11), { ...alarm(9), end: 60, seen: '他人' }] })
+    expect(house.unseen.map(a => a.id)).toEqual([5, 3])
+    up()
+    await settle()
+    expect([house.unseen.map(a => a.id), house.active.map(a => a.id), house.alarms.list.map(a => a.id)]).toEqual([[11], [11], [11, 9]])
+    expect(JSON.parse(box.local.getItem('gh-last-1') as string).alarms.map((a: Alarm) => a.id)).toEqual([11])
+  })
+
+  test('较早的报警不在最新一页内时，以快照判断是否仍未处理', async () => {
+    const page = Array.from({ length: 50 }, (_, i) => ({ ...alarm(200 - i), end: 95, seen: '他人' }))
+    let live = [alarm(20), alarm(30)], answer: () => void = () => {}
+    const { house } = start({ state: async () => { await new Promise<void>(r => { answer = r }); return snap(100, live) }, alarms: async () => page })
+    up(); await settle(); answer(); await settle()
+    expect(house.unseen.map(a => a.id)).toEqual([30, 20])
+    live = [alarm(20)]
+    up(false); up(); await settle()
+    push({ house: '1', topic: 'alarm', data: alarm(201) })                                  // 获取快照期间触发的报警予以保留
+    answer(); await settle()
+    expect(house.unseen.map(a => a.id)).toEqual([201, 20])
+  })
+
+  test('仿真在断线期间重新启动：无论新的时间早晚，均不保留上一次运行的记录', async () => {
+    let t = 500, first = 100
+    const events = async () => Array.from({ length: 50 }, (_, i) => ({ t, n: first - i, type: 'lost', zone: 1 }) as HouseEvent)
+    const { house } = start({ state: async () => snap(t), events })
+    up(); await settle()
+    await house.sim({ type: 'jump', zone: 2, value: 6 } as SimCommand)
+    expect([house.events.list[0].n, house.acts.length]).toEqual([100, 1])
+    for (const [now, n] of [[300, 200], [900, 300]]) {
+      t = now; first = n
+      up(false); up(); await settle()
+      expect([house.now, house.events.list.length, house.events.list[0].n, house.acts.length]).toEqual([now, 50, n, 0])
+    }
+  })
+
+  test('后端已启动而控制器尚未上报时，收到首条状态后仍能识别时间回退', async () => {
+    const { house } = start({ state: async () => ({ ...snap(0), state: null }) })
+    up(); await settle()
+    push({ house: '1', topic: 'state', data: at(500) })
+    push({ house: '1', topic: 'event', data: { t: 499, n: 8, type: 'lost', zone: 1 } })
+    up(false); up(); await settle()
+    expect(house.state).toBeNull()
+    push({ house: '1', topic: 'event', data: { t: 20, n: 90, type: 'lost', zone: 1 } })
+    push({ house: '1', topic: 'state', data: at(21) })
+    expect([house.now, house.events.list.some(e => e.n === 8)]).toEqual([21, false])
+  })
+})
+
+describe('弱网与多设备', () => {
+  test('连接正常而查询失败时，稍后重新获取；连接中断时不重试', async () => {
+    const state = vi.fn(async () => snap(100)).mockRejectedValueOnce(new Refused('无法连接服务器'))
+    const { house } = start({ state })
+    up(); await settle()
+    expect([house.ready, house.now]).toEqual([false, null])
+    await vi.advanceTimersByTimeAsync(3000)
+    expect([house.ready, house.now]).toEqual([true, 100])
+    state.mockRejectedValueOnce(new Refused('无法连接服务器'))
+    up(false); up(); await settle(); up(false)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(state).toHaveBeenCalledTimes(3)
+  })
+
+  test('获取快照期间推送的状态不被快照覆盖，管理员仍可得到群机器人配置', async () => {
+    let answer: () => void = () => {}
+    const book = { ...film(1).settings, notify: { to: 'wecom' as const, url: 'https://x' } }
+    const { house } = start({ state: async () => { await new Promise<void>(r => { answer = r }); return snap(100, [alarm(3)]) }, settings: async () => book })
+    up(); await settle()
+    push({ house: '1', topic: 'online', data: { ...online, car: false } })
+    push({ house: '1', topic: 'info', data: { version: '1.2.0' } as Info })
+    push({ house: '1', topic: 'alarm', data: { ...alarm(3), end: 99 } })
+    push({ house: '1', topic: 'settings', data: { ...film(1).settings, area: 500 } })
+    answer(); await settle()
+    expect([house.online.car, house.info?.version, house.active, house.settings?.area, house.settings?.notify?.to]).toEqual([false, '1.2.0', [], 500, 'wecom'])
+  })
+
+  test('其他设备修改设置后，管理员重新获取群机器人配置', async () => {
+    let notify = { to: 'none' as 'none' | 'wecom', url: '' }
+    const settings = vi.fn(async () => ({ ...film(1).settings, notify }))
+    const { house } = start({ settings })
+    up(); await settle()
+    notify = { to: 'wecom', url: 'https://x' }
+    push({ house: '1', topic: 'settings', data: film(1).settings })
+    await settle()
+    expect([house.settings?.notify?.to, settings.mock.calls.length]).toEqual(['wecom', 2])
+  })
+
+  test('当前大棚在其他设备上删除后，切换至剩余的大棚；全部删除后等待接入', async () => {
+    let list = [item('1'), item('2')]
+    box.local.setItem('gh-house', '2')
+    const { house } = start({ houses: async () => list })
+    up(); await settle()
+    expect(house.id).toBe('2')
+    list = [item('1')]
+    push({ house: '2', topic: 'house', data: { id: '2', gone: true } }); await settle()
+    expect([house.id, house.now, box.local.getItem('gh-house')]).toEqual(['1', 100, null])
+    list = [item('1'), item('3')]
+    push({ house: '3', topic: 'house', data: { id: '3' } }); await settle()
+    expect([house.id, house.houses?.length]).toEqual(['1', 2])
+    list = []
+    push({ house: '1', topic: 'house', data: { id: '1', gone: true } }); await settle()
+    expect([house.none, house.id, house.state]).toEqual([true, '', null])
+    list = [item('1')]
+    push({ house: '1', topic: 'state', data: at(200) }); await settle()
+    expect([house.none, house.id]).toEqual([false, '1'])
+  })
+
+  test('其他设备新增、删除的农事记录即时更新；尚未打开农事页时不处理', async () => {
+    const note = (id: number) => ({ id, t: 10, zone: 1, kind: 'water', text: '', who: '' }) as Note
+    let answer: () => void = () => {}
+    const { house } = start({ notes: async () => { await new Promise<void>(r => { answer = r }); return [note(4), note(3)] } })
+    const ids = () => house.notes.list.map(n => n.id)
+    up(); await settle()
+    push({ house: '1', topic: 'note', data: note(5) })
+    expect(ids()).toEqual([])
+    const job = house.notes.reload()
+    push({ house: '1', topic: 'note', data: note(5) })
+    push({ house: '1', topic: 'note', data: { id: 3, gone: true } })           // 获取期间删除，返回结果中仍包含该记录
+    answer(); await job
+    expect(ids()).toEqual([5, 4])
+    push({ house: '1', topic: 'note', data: { id: 4, gone: true } })
+    push({ house: '2', topic: 'note', data: note(9) })                         // 其他大棚的记录
+    expect(ids()).toEqual([5])
+  })
+
+  test('断线期间到达的指令响应，重新连接后仍能显示结果', async () => {
+    const r = (ok: boolean | null) => ({ id: 7, t: 100, time: '', who: '', command: { type: 'auto' }, ok, why: null }) as CommandRecord
+    let done: boolean | null = null
+    const { house } = start({ send: async () => 7, commands: async () => [r(done)] }), steps: string[] = []
+    up(); await settle()
+    house.send({ type: 'auto' }, p => steps.push(p.step)); await settle()
+    done = true
+    up(false); up(); await settle()
+    expect(steps).toEqual(['sending', 'waiting', 'ok'])
+  })
+
+  test('报警数值更新时不重复提醒，其他大棚的报警同样如此', async () => {
+    const houses = vi.fn(async () => [item('1'), item('2')]), { house } = start({ houses })
+    up(); await settle()
+    for (const h of ['1', '2']) {
+      const a = { ...alarm(Number(h), h), worst: 91 }
+      push({ house: h, topic: 'alarm', data: a })
+      const { rang } = house, asked = houses.mock.calls.length
+      expect(rang).toEqual(a)
+      push({ house: h, topic: 'alarm', data: { ...a, worst: 97 } })
+      expect([house.rang, houses.mock.calls.length]).toEqual([rang, asked])
+    }
+    expect(house.active[0].worst).toBe(97)
+  })
+
+  test('首次获取报警列表之前收到已有报警的极值更新，不作为新报警提醒', async () => {
+    const { house } = start()
+    up(); await settle()
+    push({ house: '1', topic: 'alarm', data: { ...alarm(5), worst: 95, worse: true } })
+    expect([house.rang, house.active.map(a => a.id)]).toEqual([null, [5]])
+  })
+
+  test('连续两次同步的应答先后到达时，以最近一次的结果为准', async () => {
+    const wait: (() => void)[] = [], book = film(1).settings
+    const slow = <T>(v: T) => new Promise<T>(r => { wait.push(() => r(v)) })
+    let area = 384, live = online
+    const { house } = start({ settings: () => slow({ ...book, area }), state: () => slow({ ...snap(100), online: live }) })
+    const all = async () => { wait.splice(0).forEach(f => f()); await settle() }
+    up(); await settle(); await all()
+    expect([house.settings!.area, house.online.esp32]).toEqual([384, true])
+    up(false); up(); await settle()                              // 第一次重连，应答在途
+    up(false)
+    area = 500                                                   // 连接再次断开期间，其他设备修改了设置，控制器离线
+    live = { ...online, esp32: false }
+    up(); await settle(); await all()
+    expect([house.settings!.area, house.online.esp32]).toEqual([500, false])
+  })
+
+  test('断线时切换大棚，原大棚的查询结果不写入', async () => {
+    let answer!: (s: Snapshot) => void
+    const { house } = start({ state: () => new Promise(r => { answer = r }) })
+    up(); await settle()
+    up(false)
+    house.pick('2')
+    answer(snap(100)); await settle()
+    expect([house.id, house.state, house.settings]).toEqual(['2', null, null])
+  })
+
+  test('保存设置、标为已处理期间切换大棚，原大棚的内容不写入新大棚', async () => {
+    let at = '1', saved!: () => void, failed!: () => void
+    const book = film(1).settings
+    const { house } = start({
+      enter: h => { at = h }, settings: async () => ({ ...book, name: `${at} 号大棚` }), alarms: async () => (at === '1' ? [alarm(3)] : []),
+      change: () => new Promise(r => { saved = () => r({ ...book, name: '1 号大棚', area: 400 }) }),
+      seen: () => new Promise((_, no) => { failed = () => no(new Refused('无法连接服务器')) }),
+    })
+    up(); await settle()
+    const job = house.change({ area: 400 }), mark = house.seen('管理员').catch(e => e.message)
+    house.pick('2'); await settle()
+    saved(); failed()
+    await job
+    expect(await mark).toBe('无法连接服务器')
+    expect([house.settings!.name, house.settings!.area, house.alarms.list]).toEqual(['2 号大棚', book.area, []])
+  })
+
+  test('当前时间：控制器在线或连接仿真时为大棚时间，离线后不早于本机时间', async () => {
+    const real = Math.floor(Date.now() / 60_000 - new Date().getTimezoneOffset())
+    const { house } = start()
+    up(); await settle()
+    expect(house.time).toBe(100)                                 // 本机的时钟或时区可能与大棚不同
+    push({ house: '1', topic: 'online', data: { ...online, esp32: false } })
+    expect(Math.abs(house.time - real)).toBeLessThan(5)
+    push({ house: '1', topic: 'online', data: { ...online, esp32: false, sim: true } })
+    expect(house.time).toBe(100)
+    push({ house: '1', topic: 'online', data: { ...online, esp32: false } })
+    push({ house: '1', topic: 'state', data: at(real + 900) })   // 仿真结束后，时间可能晚于本机时间
+    expect(house.time).toBe(real + 900)
   })
 })
 
@@ -134,6 +360,16 @@ test('标为已处理时先更新界面，失败则恢复；已处理的报警�
   push({ house: '1', topic: 'alarm', data: { ...alarm(1), end: 95 } })
   expect(house.rang).toBeNull()
   expect(house.active.map(a => a.id)).toEqual([2])
+})
+
+test('仿真回放历史数据期间产生的报警仅列入列表，不提醒', async () => {
+  const { house } = start()
+  up()
+  await settle()
+  push({ house: '1', topic: 'alarm', data: { ...alarm(5), past: true } })
+  expect([house.rang, house.unseen.map(a => a.id)]).toEqual([null, [5]])
+  push({ house: '1', topic: 'alarm', data: alarm(6) })
+  expect(house.rang?.id).toBe(6)
 })
 
 test('湿度报警阈值取自设置，报警关闭时为空', async () => {
@@ -193,5 +429,51 @@ describe('固件升级', () => {
     reply(true)
     await vi.advanceTimersByTimeAsync(6 * 60_000)
     expect([u.stage, u.why]).toEqual(['bad', expect.stringContaining('无响应')])
+    push({ house: '1', topic: 'info', data: info('1.2.0') })     // 判为失败后，新版本上线并上报成功时更正
+    await nextTick()
+    expect([u.stage, u.why]).toEqual(['trial', ''])
+    push({ house: '1', topic: 'event', data: { t: 101, n: 6, type: 'update', ok: true, version: '1.2.0' } })
+    await nextTick()
+    expect(u.stage).toBe('ok')
+  })
+
+  test('下载期间控制器断电或异常复位，仍使用原版本；升级后的正常重启不受影响', async () => {
+    const boot = (n: number, reason: string) => push({ house: '1', topic: 'event', data: { t: 100 + n, n, type: 'boot', reason } as HouseEvent })
+    let u = await begin()
+    reply(true)
+    boot(5, 'watchdog'); await nextTick()
+    expect([u.stage, u.why]).toEqual(['bad', '控制器在升级过程中重启，仍使用原版本'])
+
+    setActivePinia(createPinia())
+    u = await begin()
+    reply(true)
+    boot(5, 'update'); await nextTick()
+    expect(u.stage).toBe('load')
+    push({ house: '1', topic: 'info', data: info('1.2.0') }); await nextTick()
+    expect(u.stage).toBe('trial')
+  })
+
+  test('断网期间的重启事件在升级开始后才补传，不影响结果', async () => {
+    const u = await begin(), boot = (n: number, t: number) => push({ house: '1', topic: 'event', data: { t, n, type: 'boot', reason: 'power' } })
+    reply(true)
+    boot(41, 60); await nextTick()                               // 早于开始升级的时间
+    expect(u.stage).toBe('load')
+    boot(42, 100); await nextTick()
+    expect([u.stage, u.why]).toEqual(['bad', '控制器在升级过程中重启，仍使用原版本'])
+  })
+
+  test('与服务器的连接中断期间不判为失败；升级已在进行时继续跟踪', async () => {
+    const u = await begin()
+    reply(true)
+    up(false)
+    await vi.advanceTimersByTimeAsync(20 * 60_000)
+    expect(u.stage).toBe('load')
+    up(); await settle()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(u.stage).toBe('bad')
+
+    u.start('1.2.0'); await settle()
+    reply(false, '正在升级，请稍后重试')
+    expect(u.stage).toBe('load')
   })
 })

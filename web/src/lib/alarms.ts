@@ -36,7 +36,7 @@ export const ALARMS: Record<AlarmKind, Kind> = {
   lost: { name: '传感器通信中断', icon: 'lost', say: () => '', todo: [
     '该分区设备保持中断前的开度，请先现场确认温度。', '检查传感器接线和插头有无松动、进水，必要时更换传感器。', '多个分区同时中断时，检查供电和总线。'] },
   guard: { name: '安全保护', icon: 'guard', say: () => '', todo: [
-    '温度超出安全范围，控制器已强制接管设备，期间手动控制无效。', '现场检查风机、侧窗和加热设备是否正常动作。', '温度恢复至 7～33 ℃ 后，保护自动解除。'] },
+    '温度超出安全范围，控制器已接管加热、风机等设备，期间这些设备不可手动控制。', '现场检查风机、侧窗和加热设备是否正常动作。', '温度恢复至 7～33 ℃ 后，保护自动解除。'] },
   offline: { name: '控制器离线', icon: 'offline', say: () => '', usual: { on: true, minutes: 1 }, todo: [
     '离线期间，控制器按原设定继续自动控制。', '检查控制器的供电和大棚内的网络。', '离线数据保存在控制器中，恢复连接后自动补传。'] },
 }
@@ -59,8 +59,8 @@ export const alarmState = (a: Alarm, now: number) => (a.end === null ? `未恢�
 /** 报警规则说明：低于 10.0 ℃，持续 10 分钟 */
 export function ruleText(kind: AlarmKind, s: Settings['alarms']): string {
   const k = ALARMS[kind], r = s[kind]
-  const still = r.minutes ? `持续 ${long(r.minutes)}` : ''
-  if (k.over === undefined) return { lost: '连续 3 分钟读取失败', guard: '控制器强制接管设备时', offline: `离线超过 ${long(r.minutes ?? 1)}` }[kind as string] ?? ''
+  const still = r.minutes ? `持续 ${r.minutes} 分钟` : ''
+  if (k.over === undefined) return { lost: '连续 3 分钟读取失败', guard: '控制器强制接管设备时', offline: `离线超过 ${r.minutes ?? 1} 分钟` }[kind as string] ?? ''
   return [`${kind === 'bias' ? '偏差超过' : k.over ? '高于' : '低于'} ${k.say(r.limit)}`, still].filter(Boolean).join('，')
 }
 

@@ -1,12 +1,13 @@
 <!-- 通知设置：本机通知与群机器人推送 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import OnOff from '../../components/OnOff.vue'
 import PickOne from '../../components/PickOne.vue'
 import SubPage from '../../components/SubPage.vue'
 import { sayError } from '../../data/source'
 import { vBlock } from '../../lib/block'
 import { say } from '../../lib/toast'
+import { newer } from '../../lib/version'
 import { useHouse } from '../../stores/house'
 import { useNotice } from '../../stores/notice'
 import { useSession } from '../../stores/session'
@@ -17,10 +18,17 @@ const BOTS: { value: BotKind; text: string; host?: string }[] = [
   { value: 'none', text: '关闭' }, { value: 'wecom', text: '企业微信', host: 'qyapi.weixin.qq.com' }, { value: 'dingtalk', text: '钉钉', host: 'oapi.dingtalk.com' }, { value: 'feishu', text: '飞书', host: 'open.feishu.cn' },
 ]
 const to = ref<BotKind>('none'), url = ref(''), busy = ref('')
-watch(() => house.settings?.notify, n => { to.value = n?.to ?? 'none'; url.value = n?.url ?? '' }, { immediate: true })
 const saved = computed(() => house.settings?.notify), bot = computed(() => BOTS.find(b => b.value === to.value)!)
-const same = computed(() => to.value === (saved.value?.to ?? 'none') && (to.value === 'none' || url.value.trim() === saved.value?.url))
+const equal = (n = saved.value) => to.value === (n?.to ?? 'none') && (to.value === 'none' || url.value.trim() === n?.url)
+const same = computed(() => equal())
+const fill = () => { to.value = saved.value?.to ?? 'none'; url.value = saved.value?.url ?? '' }
+watch(saved, (_, old) => { if (equal(old ?? { to: 'none', url: '' })) fill() }, { immediate: true })                 // 编辑中的内容不覆盖
+watch(() => house.id, fill)
 const odd = computed(() => to.value !== 'none' && url.value.trim() !== '' && !url.value.trim().startsWith(`https://${bot.value.host}/`))
+
+/** 群机器人的关键词。1.1.0 及以前的后端以大棚名称作为关键词 */
+const old = ref(false), keyword = computed(() => (old.value ? house.settings?.name : '智慧大棚'))
+onMounted(() => { if (!house.film) session.health().then(h => { old.value = newer('1.1.1', h.version) }, () => {}) })
 
 async function save() {
   if (to.value !== 'none' && !url.value.trim()) return say('请填写机器人地址', true)
@@ -50,14 +58,14 @@ async function test() {
       <template v-if="to !== 'none'">
         <label class="field"><span>机器人地址</span><input v-model="url" type="url" inputmode="url" autocapitalize="off" autocomplete="off" :placeholder="`https://${bot.host}/`"></label>
         <p v-if="odd" class="problem small">{{ bot.text }}机器人地址格式错误</p>
-        <p v-if="to !== 'wecom'" class="soft small">机器人的安全设置请选择“自定义关键词”，并填写“{{ house.settings?.name }}”</p>
+        <p v-if="to !== 'wecom'" class="soft small">机器人的安全设置请选择“自定义关键词”，并填写“{{ keyword }}”</p>
       </template>
       <footer v-if="!same || (saved && saved.to !== 'none')">
         <button v-block="session.whyOwner" class="btn main" :disabled="!!busy || same || odd">保存</button>
         <button v-if="saved && saved.to !== 'none'" v-block="session.whyOwner" type="button" class="btn" :disabled="!!busy || !same" @click="test">{{ busy === 'test' ? '正在发送' : '发送测试消息' }}</button>
       </footer>
     </form>
-    <p v-else class="sheet soft">{{ session.owner ? '接入大棚后可配置' : '仅管理员可配置' }}</p>
+    <p v-else class="sheet soft">{{ !session.owner ? '仅管理员可配置' : house.none ? '接入大棚后可配置' : '连接服务器后可配置' }}</p>
   </SubPage>
 </template>
 

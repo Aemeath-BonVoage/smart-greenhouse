@@ -22,6 +22,7 @@ import ActionsTab from './pages/messages/ActionsTab.vue'
 import AlarmsTab from './pages/messages/AlarmsTab.vue'
 import EventsTab from './pages/messages/EventsTab.vue'
 import OverviewPage from './pages/OverviewPage.vue'
+import { useHouse } from './stores/house'
 import { useSession } from './stores/session'
 import { wide } from './lib/wide'
 
@@ -49,6 +50,11 @@ router.beforeEach(to => {
   const { inside } = useSession()
   if (!inside && to.path !== '/login') return '/login'
   if (inside && to.path === '/login') return '/'
+  const { house, ...query } = to.query
+  if (house) {                                                   // 由系统通知打开，切换至报警所属的大棚
+    useHouse().pick(String(house))
+    return { path: to.path, query, replace: location.hash === `#${to.fullPath}` }            // 替换地址栏中带 house 的记录，否则返回时会再次重定向
+  }
   if (to.path === '/me' && wide.value) return '/me/house'               // 宽屏右侧内容区不留空
 })
 router.afterEach(to => { document.title = `${to.meta.title} - 智慧大棚` })

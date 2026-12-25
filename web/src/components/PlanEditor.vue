@@ -19,29 +19,31 @@ const open = defineModel<boolean>({ required: true })
 const house = useHouse(), session = useSession(), { run, busy, bad, text, clear } = useCommand()
 const plan = ref<Slot[]>([]), mode = ref<PlanMode>('same')
 watch(open, on => {
-  if (!on) return
-  plan.value = structuredClone(house.state!.plan.map(s => [...s] as Slot))
-  mode.value = modeOf(plan.value)
   clear()
+  if (!on) return
+  plan.value = house.state!.plan.map(s => [...s] as Slot)
+  mode.value = modeOf(plan.value)
 })
 
-const pick = computed({ get: () => mode.value, set: m => { mode.value = m; plan.value = recast(plan.value, m) } })
+/** 编辑期间各时段保持原位，避免输入起始时间时顺序改变；图表、校验和下发时按时间排序 */
+const order = computed(() => sorted(plan.value))
+const pick = computed({ get: () => mode.value, set: m => { mode.value = m; plan.value = recast(order.value, m) } })
 const wrong = computed(() => wrongWith(plan.value))
 const high = computed(() => house.wetLimit !== null && plan.value.some(s => s[2] >= house.wetLimit!))
-const same = computed(() => !!house.state && samePlan(sorted(plan.value), house.state.plan))
-const title = (i: number) => (mode.value === 'same' ? '全天' : mode.value === 'daynight' ? (slotAt(sorted(plan.value), 720) === i ? '白天' : '夜间') : `时段 ${i + 1}`)
+const same = computed(() => !!house.state && samePlan(order.value, house.state.plan))
+const title = (i: number) => (mode.value === 'same' ? '全天' : mode.value === 'daynight' ? (order.value[slotAt(order.value, 720)] === plan.value[i] ? '白天' : '夜间') : `时段 ${i + 1}`)
 
 function set(i: number, k: 0 | 1 | 2, v: number) {
   const next = plan.value.map(s => [...s] as Slot)
   next[i][k] = v
-  plan.value = k === 0 ? sorted(next) : next
+  plan.value = next
 }
 function time(i: number, e: Event) {
   const [h, m] = (e.target as HTMLInputElement).value.split(':').map(Number)
   if (Number.isFinite(h + m)) set(i, 0, h * 60 + m)
 }
 async function send() {
-  if (await run({ type: 'plan', plan: sorted(plan.value) })) {
+  if (await run({ type: 'plan', plan: order.value })) {
     open.value = false
     session.saved('设定计划已生效')
   }
@@ -51,7 +53,7 @@ async function send() {
 <template>
   <SheetBox v-model="open" title="设定计划" wide>
     <PickOne v-model="pick" label="时段划分" :options="MODES" />
-    <PlanChart v-if="plan.length" :plan="sorted(plan)" :minute="house.now === null ? null : house.now % 1440" />
+    <PlanChart v-if="plan.length" :plan="order" :minute="house.now === null ? null : house.now % 1440" />
     <ul class="list">
       <li v-for="(s, i) in plan" :key="i">
         <b>{{ title(i) }}</b>
@@ -61,7 +63,7 @@ async function send() {
         <button v-if="mode === 'custom' && plan.length > 1" class="btn round drop" :aria-label="`删除${title(i)}`" @click="plan = plan.filter((_, n) => n !== i)"><AppIcon name="trash" :size="20" /></button>
       </li>
     </ul>
-    <button v-if="mode === 'custom' && plan.length < MOST" class="btn" @click="plan = split(plan)"><AppIcon name="plus" :size="20" />添加时段</button>
+    <button v-if="mode === 'custom' && plan.length < MOST" class="btn" @click="plan = split(order)"><AppIcon name="plus" :size="20" />添加时段</button>
     <p v-if="wrong" class="problem small" role="alert">{{ wrong }}</p>
     <p v-else-if="high" class="problem small">湿度设定不低于报警阈值 {{ fmt.RH(house.wetLimit) }}，将持续触发报警</p>
     <template #foot>

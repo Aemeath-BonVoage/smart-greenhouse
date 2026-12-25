@@ -13,6 +13,7 @@ import { useSession } from '../stores/session'
 import { fresh } from './app'
 import { pieces } from './path'
 import { say } from './toast'
+import { newer } from './version'
 
 /** 自定义原生插件，见 android 目录的 UpdatePlugin.java。ok 为假时分别表示：新版本未能显示，已恢复原版本；安装包不存在或校验和不符 */
 const native = registerPlugin<{
@@ -37,12 +38,6 @@ export const update = reactive({ step: 'idle' as Step, to: '', notes: [] as stri
 let found: { at: string; info: Release } | undefined, last = -PAUSE
 let failed = ''                                                  // 本次启动时未能正常显示的新版本
 
-/** a 是否比 b 新 */
-export function newer(a: string, b: string) {
-  const [x, y] = [a, b].map(v => v.split('.').map(Number))
-  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0)
-  return false
-}
 /** 保存于文件：localStorage 延迟数秒至一分钟才写入磁盘，新版本启动后随即崩溃时，已尝试的次数会丢失 */
 const recall = () => Filesystem.readFile(NOTE).then(r => JSON.parse(r.data as string) as Note).catch((): Note => ({ next: '', tries: 0, bad: '', auto: true }))
 const save = (n: Partial<Note>) => recall().then(old => Filesystem.writeFile({ ...NOTE, data: JSON.stringify({ ...old, ...n }) }))

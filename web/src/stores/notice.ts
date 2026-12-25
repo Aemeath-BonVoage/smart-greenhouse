@@ -44,7 +44,7 @@ export const useNotice = defineStore('notice', () => {
     shown.value = a
     timer = setTimeout(close, STAY)
     if (sound.value) beep()
-    if (system.value && document.hidden) notify(title(a), alarmDetail(a), a.id)
+    if (system.value && document.hidden) notify(title(a), alarmDetail(a), a)
   })
   /** 其他大棚的报警附加大棚名称 */
   const title = (a: Alarm) => {

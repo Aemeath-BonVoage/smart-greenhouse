@@ -41,7 +41,7 @@ export function liveSource(api: Api, base: string, token: string, denied: () => 
     houses: () => api.get<HouseItem[]>('/api/houses'),
     dropHouse: () => api.drop(`/api/houses/${encodeURIComponent(house)}`, 60_000),
     state: () => api.get<Snapshot>(to('state')),
-    history: (zone, from, till) => api.get<History>(to('history', { zone, from, to: till })),
+    history: (zone, from, till) => api.get<History>(to('history', { zone, from, to: till, stats: 1 })),
     days: (from, till) => api.get<DayReport[]>(to('days', { from, to: till })),
     csv: async (from, till) => BOM + await api.text(to('export', { from, to: till })),       // 浏览器解码时会去除 BOM，此处补回
     events: page<HouseEvent>('events'),

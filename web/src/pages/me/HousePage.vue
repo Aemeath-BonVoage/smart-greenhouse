@@ -8,6 +8,7 @@ import { sayError } from '../../data/source'
 import { ask } from '../../lib/ask'
 import { vBlock } from '../../lib/block'
 import { dayOf, fromInput } from '../../lib/format'
+import { merge } from '../../lib/merge'
 import { say } from '../../lib/toast'
 import { useHouse } from '../../stores/house'
 import { useSession } from '../../stores/session'
@@ -15,13 +16,14 @@ import type { Settings } from '../../types'
 
 type Part = Pick<Settings, 'name' | 'area' | 'zones' | 'rated'>
 const house = useHouse(), session = useSession()
-const part = (s: Settings): Part => structuredClone({ name: s.name, area: s.area, zones: s.zones.map(z => ({ ...z })), rated: { ...s.rated } })
-const draft = ref<Part | null>(null), busy = ref(false)
-const same = computed(() => !draft.value || !house.settings || JSON.stringify(draft.value) === JSON.stringify(part(house.settings)))
-/** 资料可能被其他成员修改并推送，本地编辑中的内容不覆盖 */
-watch(() => house.settings, (now, old) => {
-  if (now && (!draft.value || !old || JSON.stringify(draft.value) === JSON.stringify(part(old)))) draft.value = part(now)
-}, { immediate: true })
+const part = (s: Part): Part => ({ name: s.name, area: s.area, zones: s.zones.map(z => ({ ...z })), rated: { ...s.rated } })
+const draft = ref<Part | null>(null), busy = ref(false), text = (x: unknown) => JSON.stringify(x)
+const edited = computed(() => {
+  const a = draft.value, b = house.settings
+  return a && b ? (['name', 'area', 'zones', 'rated'] as const).filter(k => text(a[k]) !== text(part(b)[k])) : []
+})
+/** 其他成员修改资料后，未编辑的项随之更新，已编辑的项保留 */
+watch(() => house.settings, (now, old) => { if (now) draft.value = draft.value && old ? merge(draft.value, part(old), part(now)) : part(now) }, { immediate: true })
 watch(() => house.id, () => { draft.value = house.settings && part(house.settings) })
 
 const RATED = [
@@ -37,7 +39,7 @@ const wrong = computed(() => {
   const d = draft.value
   if (!d) return ''
   if (!d.name.trim() || d.zones.some(z => !z.name.trim())) return '名称不能为空'
-  if (!(d.area > 0) || RATED.some(r => !(d.rated[r.k] >= 0))) return '面积和额定值须为数字'
+  if (!(d.area > 0) || RATED.some(r => typeof d.rated[r.k] !== 'number' || d.rated[r.k] < 0)) return '面积和额定值须为数字'
   return ''
 })
 const stuck = computed(() => session.whyOwner || (house.online.esp32 ? '控制器在线时不能删除，请先断开控制器电源' : ''))
@@ -49,8 +51,12 @@ async function drop() {
   busy.value = false
 }
 async function save() {
+  const sent = part(draft.value!)
   busy.value = true
-  await house.change(draft.value!).then(() => session.saved(), e => say(sayError(e), true))
+  await house.change(Object.fromEntries(edited.value.map(k => [k, sent[k]]))).then(() => {
+    draft.value = merge(draft.value!, sent, part(house.settings!))                            // 后端会去除首尾空格；保存期间继续编辑的内容保留
+    session.saved()
+  }, e => say(sayError(e), true))
   busy.value = false
 }
 </script>
@@ -69,14 +75,14 @@ async function save() {
           <div v-for="(z, i) in draft.zones" :key="i" class="list">
             <label class="row"><span>名称</span><input v-model="z.name" maxlength="10"></label>
             <label class="row"><span>作物</span><input v-model="z.crop" maxlength="20" placeholder="未填写"></label>
-            <label class="row"><span>种植日期</span><small v-if="grown(z.since)" class="soft">{{ grown(z.since) }}</small><input v-model="z.since" type="date"></label>
+            <label class="row"><span>种植日期</span><small v-if="grown(z.since)" class="soft">{{ grown(z.since) }}</small><input v-if="session.owner || z.since" v-model="z.since" type="date"><input v-else placeholder="未填写"></label>
           </div>
         </div>
         <h2>设备额定值</h2>
         <div class="list rated"><label v-for="r in RATED" :key="r.k" class="row"><span>{{ r.name }}</span><input v-model.number="draft.rated[r.k]" type="number" inputmode="decimal" min="0" step="any"><em>{{ r.unit }}</em></label></div>
       </fieldset>
       <button v-if="session.owner && !house.film" v-block="stuck" type="button" class="btn gone" :disabled="busy" @click="drop">删除大棚</button>
-      <Transition name="pop"><div v-if="!same" class="glass bar">
+      <Transition name="pop"><div v-if="edited.length" class="glass bar afloat">
         <p v-if="wrong" class="problem small" role="alert">{{ wrong }}</p>
         <button type="button" class="btn" @click="draft = part(house.settings!)">取消</button>
         <button v-block="session.whyOwner" class="btn main" :disabled="busy || !!wrong">保存</button>
