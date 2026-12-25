@@ -137,6 +137,8 @@ cd web; pnpm install; pnpm dev
 
 在登录页选择“演示模式”，播放预先录制的仿真数据。
 
+**安装 Android APP**：从 [Releases](https://github.com/Aemeath-BonVoage/smart-greenhouse/releases/latest) 下载安装包，要求 Android 8.0 及以上版本，系统 WebView 版本不低于 114。APP 同样提供“演示模式”，无需连接服务器。
+
 **运行完整系统**：
 
 1. 按[固件说明](firmware/README.md#环境搭建)安装 ESP-IDF 和 QEMU，并安装 [Mosquitto](https://mosquitto.org/download/) 和 [Rust](https://rustup.rs/)。将 `local.example.json` 复制为 `local.json`，填写本机路径。
@@ -162,6 +164,8 @@ cd web; pnpm install; pnpm dev
    ```
 
    运行期间按 `r` 使控制器掉电重启，按 `m` 断开或恢复 MQTT，按 `q` 退出。
+
+   使用手机访问时执行 `python demo.py --phone`，并将窗口中显示的地址填入 APP。手机与电脑须处于同一局域网。
 
 **重新运行对比试验**：在 `greenhouse` 中执行 `python experiments.py main`（约 2 分钟）、`innov`（约 25 分钟）、`ablate`（约 10 分钟）；执行 `python figures.py` 重新绘图。
 

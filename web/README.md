@@ -22,7 +22,7 @@ pnpm --dir web install --frozen-lockfile
 python web/apk.py
 ```
 
-需要 JDK 21 和 Android SDK，路径在根目录的 `local.json` 中配置，首次执行时下载构建依赖。生成的安装包为根目录的 `智慧大棚.apk`，最低支持 Android 8.0，使用调试密钥签名；正式发布时应更换为独立密钥。
+需要 JDK 21 和 Android SDK，路径在根目录的 `local.json` 中配置，首次执行时下载构建依赖。生成的安装包为根目录的 `智慧大棚.apk`，最低支持 Android 8.0，系统 WebView 版本不低于 114，使用调试密钥签名；正式发布时应更换为独立密钥。已构建的安装包见 [Releases](https://github.com/Aemeath-BonVoage/smart-greenhouse/releases/latest)。
 
 - 首次启动时填写服务器地址，手机与服务器须处于同一网络。
 - 局域网内的后端通常没有证书，因此应用允许明文 HTTP。
