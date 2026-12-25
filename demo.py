@@ -17,6 +17,7 @@ import hashlib
 import msvcrt
 import os
 import pickle
+import re
 import socket
 import struct
 import subprocess
@@ -25,6 +26,7 @@ import time
 import webbrowser
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -113,10 +115,13 @@ def heard(ids, everyone):
 
 
 def lan():
-    """返回本机的局域网地址"""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.connect(('192.168.255.255', 1))                                # UDP 的 connect 不发送数据，仅用于确定出口网卡
-        return s.getsockname()[0]
+    """返回本机的局域网地址，可能有多个。代理软件的虚拟网卡也会出现在默认路由中，因此仅保留内网地址"""
+    inner = [ip_network(n) for n in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')]
+    routes = subprocess.run(['route', 'print', '-4', '0.0.0.0'], capture_output=True).stdout.decode(errors='ignore')
+    for found in (re.findall(r'0\.0\.0\.0 +0\.0\.0\.0 +[\d.]+ +([\d.]+)', routes), socket.gethostbyname_ex(socket.gethostname())[2]):
+        if usable := [x for x in found if any(ip_address(x) in n for n in inner)]:
+            return usable
+    return []
 
 
 def main():
@@ -162,7 +167,9 @@ def main():
     for p in everyone[2:]:
         p.start()
     heard(ids, everyone)
-    print(f'启动完成，网页端地址：{URL}' + (f'，手机访问地址：http://{lan()}:8080（如 Windows 防火墙弹出提示，请选择允许访问）' if a.phone else ''))
+    print(f'启动完成，网页端地址：{URL}')
+    if a.phone:
+        print('手机访问地址：' + (' 或 '.join(f'http://{x}:8080' for x in lan()) or '未检测到局域网连接') + '。如 Windows 防火墙弹出提示，请选择允许访问')
     print('按键：r 使 1 号棚的 ESP32 掉电重启，m 断开或恢复 MQTT，q 退出')
     if not a.no_browser:
         webbrowser.open(URL)
