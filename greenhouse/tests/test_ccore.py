@@ -385,6 +385,41 @@ def test_jump_while_alarms_are_held(loop, case, wait):
     assert off(loop, 2) < (3 if wait == 3 else 1.5)                      # 等待 3 min 时突变可能落在测量时段内，剩余误差接近检测界限
 
 
+@pytest.mark.parametrize('wait', [3, 10, 25, 34])
+@pytest.mark.parametrize('case', ['更换', '停机'])
+def test_drop_after_the_model_restarts(loop, case, wait):
+    """中断 15 min 以上或停机后，模型由读数重新起算，初期残差偏低并不表示湿度降低：校准后偏差再向下突变，抑制期结束时同样重新校准"""
+    calibrated(loop, 2, -6)
+    loop.p.shift[1] = 0.8
+    if case == '更换':
+        loop.slaves.mute[2] = loop.p.t + 20
+        loop.run(20)
+    else:
+        reboot(loop, 20)
+        loop.run(30)
+    while not any(z == 2 for _, z, _ in loop.events('check')):
+        loop.run(1)
+    loop.run(wait)
+    loop.p.shift[1] -= 5
+    loop.run(65)
+    assert off(loop, 2) < 1.5
+
+
+@pytest.mark.parametrize('silent', [14, 15, 16])
+def test_jump_after_a_zone_comes_back_late(loop, silent):
+    """重启后 2 区较晚恢复通信，校准时正在洒水，随后偏差突变：抑制期结束时同样重新校准"""
+    calibrated(loop, 2, 1)
+    reboot(loop, 1)
+    loop.slaves.mute[2] = loop.p.t + silent
+    loop.run(19)
+    loop.p.play('splash', 2, 20)
+    loop.run(24)
+    assert 2 in [z for _, z, _ in loop.events('check')]
+    loop.p.shift[1] += 7
+    loop.run(60)
+    assert off(loop, 2) < 1.5
+
+
 @pytest.mark.parametrize('kind,minutes,alarms', [('door', 60, 2), ('splash', 20, 1)])
 def test_real_change_is_checked_once(loop, kind, minutes, alarms):
     """湿度的实际变化：每次报警仅校准一次，抑制期结束时不重复派车。开门 1 h，开门和关门各报警一次；洒水 20 min，报警一次"""
@@ -394,10 +429,11 @@ def test_real_change_is_checked_once(loop, kind, minutes, alarms):
     assert [z for _, z, _ in loop.events('doubt')] == [2] * alarms and [z for _, z, _ in loop.events('check')] == [2] * alarms and off(loop, 2) < 1
 
 
-def test_replaced_soon_after_an_interruption(loop):
-    """通信中断恢复后不久更换传感器：残差表明传感器已改变，无需等待通信稳定"""
-    calibrated(loop, 2, 6)
-    loop.slaves.mute[2] = loop.p.t + 20
+@pytest.mark.parametrize('first', [6, 1])
+def test_replaced_soon_after_an_interruption(loop, first):
+    """通信中断恢复后不久更换传感器：残差表明传感器已改变，无需等待通信稳定。first 为中断前的偏差，取 1 时表示中断期间已更换过一次"""
+    calibrated(loop, 2, first)
+    loop.p.shift[1], loop.slaves.mute[2] = 6, loop.p.t + 20
     loop.run(40)
     loop.log.clear()
     loop.p.shift[1], loop.slaves.mute[2] = 0.8, loop.p.t + 5
@@ -419,6 +455,17 @@ def test_reading_at_its_limit(loop):
         assert off(loop, 2) < 1.5
     assert top > 5 and sum(z == 2 for _, z in loop.goals()) == 2 and [z for _, z, _ in loop.events('check')] == [2]
     assert loop.state()['zones'][1]['doubt'] == 0
+
+
+def test_restart_while_reading_is_at_its_limit():
+    """夏季夜间读数处于上限时控制器重启：残差偏低由读数受限引起，抑制期结束时不视为偏差突变"""
+    loop = Loop(Plant(3, days=6, faults=False, summer=True))
+    loop.p.shift[:] = 9
+    loop.run(2 * DAY + 59)
+    reboot(loop, 1)
+    loop.log.clear()
+    loop.run(60)
+    assert np.mean(loop.p.read['RH']) >= 100 and not any(z for _, z in loop.goals()) and not any(z['doubt'] for z in loop.state()['zones'])
 
 
 def test_reading_stuck_at_its_limit(loop, monkeypatch):
@@ -443,7 +490,7 @@ def test_reading_stuck_at_its_limit(loop, monkeypatch):
 
 @pytest.mark.parametrize('car', [True, False], ids=['小车在线', '小车离线'])
 def test_unnoticed_change_is_fixed_by_one_calibration(loop, car):
-    """控制器重启时传感器偏差改变，停机不足 3 min，无法察觉：用户派车校准一次即修正到位。小车离线时由模型逐步修正，1 天后误差由 6.8 %RH 降至 4 %RH 以下"""
+    """控制器重启时传感器偏差改变，停机不足 3 min，抑制期结束前无法察觉：用户派车校准一次即修正到位。小车离线时由模型逐步修正，1 天后误差由 6.8 %RH 降至 4 %RH 以下"""
     calibrated(loop, 2, -6)
     reboot(loop)
     loop.p.shift[1] = 0.8

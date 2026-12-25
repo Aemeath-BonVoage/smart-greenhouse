@@ -103,6 +103,7 @@ typedef struct {
     uint32_t rest[GH_Z];                    // 通信恢复后，该时刻起方可派车，以 age 计
     uint32_t top[GH_Z];                     // 读数处于上限时，最近一次现场测量的时刻，以 age 计，0 表示无
     float dev[GH_Z];                        // 最近一次现场校准时，残差与偏差估计之差，%RH
+    uint32_t born[GH_Z];                    // 模型水汽浓度最近一次由读数重新起算的时刻，以 age 计
     uint32_t age, t;                        // 启动后的运行时长，min；上一次计算的时间
     uint32_t alive;                         // 启动前最后一次运行的时间，用于计算停机时长
     uint32_t started, asked;                // asked 按位：用户请求校准的分区

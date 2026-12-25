@@ -13,7 +13,7 @@
 #define REST 30u                            // 可能接触不良时，通信连续正常 30 分钟后再派车
 #define TOP 100                             // 湿度读数的上限，%RH。读数处于上限时，与小车测量值之差仅为偏差的下限
 #define STUCK 720u                          // 读数处于上限期间，小车测量一次后，间隔 12 小时再次测量
-#define WARM 60u                            // 首次启动 60 分钟后开始报警和更新模型系数
+#define WARM 60u                            // 首次启动 60 分钟后开始报警；每次启动 60 分钟后开始更新模型系数
 #define FIRST_GO 30u                        // 启动 30 分钟后开始派车，用户请求的校准不受此限
 #define TIMEOUT 40u                         // 派车后 40 分钟仍无结果，判定本次任务失败
 #define HOLD 15u                            // 任务失败后，间隔 15 分钟再派车
@@ -137,7 +137,8 @@ static bool learn(gh_check *k, const gh_sample *s, const gh_result *r, gh_events
         const uint32_t ago = s->t - t, m = (k->age + GH_N - ago) % GH_N;
         if (ago < GH_N && (k->good[z] >> m & 1)) d += k->resid[m][z], n++;
     }
-    k->dev[z] = n ? d / n - k->b[z] : 0;
+    // 模型重新起算后 QUIET 分钟内，该差值主要是起算误差，不予记录
+    k->dev[z] = n && k->age - k->born[z] > QUIET ? d / n - k->b[z] : 0;
     return true;
 }
 
@@ -212,6 +213,7 @@ void gh_check_step(gh_check *k, const gh_sample *s, const float u[GH_Z][GH_D], c
             if (k->started || k->H[z] <= 0) restart(k, z, s);
             k->good[z] = k->rest[z] = k->top[z] = 0;
             k->quiet[z] = fresh ? WARM : QUIET;
+            k->born[z] = fresh ? 0 - QUIET - 1 : 0;         // 首次启动时视为早已起算，校准时的差值用作日常水平
             k->dev[z] = 0;
             fade(k, z, off);                // 停机期间传感器仍在漂移
         }
@@ -243,7 +245,7 @@ void gh_check_step(gh_check *k, const gh_sample *s, const float u[GH_Z][GH_D], c
         k->hy[j][z] = s->zone[z].RH;
         k->hc[j][z] = s->zone[z].CO2;
         if (s->ok >> z & 1) {
-            if (i > 0 && k->good[z] == 0) restart(k, z, s);         // 通信中断 15 分钟以上后恢复
+            if (i > 0 && k->good[z] == 0) restart(k, z, s), k->born[z] = i;     // 通信中断 15 分钟以上后恢复
             if (i > 0 && !(k->good[z] & recent)) {                  // 连续 3 分钟以上无有效读数后恢复，派车核实
                 renew(k, z);
                 k->quiet[z] = i + QUIET;
@@ -264,10 +266,11 @@ void gh_check_step(gh_check *k, const gh_sample *s, const float u[GH_Z][GH_D], c
             else before += k->resid[m][z], part++;
         }
         // 传感器未改变时，残差与偏差估计之差 d 接近日常水平。洒水使 d 升高，在抑制期内即可消退；
-        // 开门使 d 降低，可能持续较久，现场校准时已降低的不视为传感器改变。首次启动时日常水平未知，以校准时的水平代替
+        // 开门使 d 降低，可能持续较久，现场校准时已降低的不视为传感器改变；读数受上限限制时 d 同样偏低。
+        // 首次启动时日常水平未知，以校准时的水平代替
         const float d = now / 5 - k->b[z], first = k->quiet[z] == WARM ? k->dev[z] : 0;
         const float low = fminf(fminf(k->mean[z], first), 0) - GH_LIMIT, high = fmaxf(fmaxf(k->mean[z], first), 0) + GH_LIMIT;
-        if (full == 5 && (d > high || (d < low && k->dev[z] >= low))) moved |= 1u << z;
+        if (full == 5 && (d > high || (d < low && k->dev[z] >= low && !top))) moved |= 1u << z;
         if (full == 5 && k->quiet[z] && i > k->quiet[z]) {          // 抑制期结束，核对其间传感器是否再次突变
             k->quiet[z] = 0;
             if ((moved >> z & 1) && k->C[z][0][0] <= DOUBT && !k->top[z]) renew(k, z);
