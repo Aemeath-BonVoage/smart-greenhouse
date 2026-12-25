@@ -5,7 +5,7 @@ from house import hs, rise, ppm, climate
 
 
 def tune_pi(T0=16.0, RH0=84.0, To=4.0, rh_out=0.8, G=300.0, tc=600.0, delay=60.0):
-    """由阶跃响应辨识增益和时间常数，按 SIMC 规则整定三个 PI 控制器，并计算温度与湿度回路的相对增益。tc、delay 即整定公式中的 τc、θ"""
+    """由阶跃响应辨识增益和时间常数，按 SIMC 规则整定三个 PI 控制器，并计算温度与湿度回路的相对增益。tc、delay 即整定公式中的 τc、L"""
     one = np.ones(1)
     kw = dict(f_ev=one, f_u=one, f_leak=one)
     Ho, H0, X0 = rh_out * hs(To), RH0 / 100 * hs(T0), 800 / ppm(1, T0)

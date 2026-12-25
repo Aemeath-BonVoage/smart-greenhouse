@@ -120,7 +120,7 @@ async fn command_times_out_after_ten_seconds_but_late_reply_counts() {
     tokio::time::sleep(Duration::from_millis(10_500)).await;
     assert_eq!(ok().await, [false, false, true]);
     assert_eq!(r.get("/api/commands").await[0]["why"], "控制器响应超时");
-    reply("1", 3, true); // 断网恢复后续传的响应，以其为准
+    reply("1", 3, true); // 迟到的响应，以其为准
     reply("1", 3, false); // 已成功的不再更改
     assert_eq!(ok().await, [true, false, true]);
 }

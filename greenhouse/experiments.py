@@ -92,7 +92,7 @@ class AlwaysTrust(JointCar):
         super().watch(i, model)
 
 
-CUT = {'完整方法': JointCar, '现场测量不校准模型': NoTeach, '模型不校准': NoModelFix, '不含光照调制项': NoLight, '派车间隔不用模型': NoWatch, '固定信任模型': AlwaysTrust}
+CUT = {'完整方法': JointCar, '现场测量不校准模型': NoTeach, '模型不校准': NoModelFix, '不含光照调制项': NoLight, '两次测量之间不用模型': NoWatch, '噪声方差不自适应': AlwaysTrust}
 
 
 # ---- 批量仿真 ----
