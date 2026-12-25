@@ -27,6 +27,10 @@ const S = 17, plants = [-54, -42, -30, -18, 18, 30, 42, 54]
       <path v-for="(p, i) in [[-9, -44], [0, -52], [9, -42], [-4, -27], [5, -24]]" :key="i" class="drop" :style="{ '--i': i }" :d="`M${p[0]} ${p[1]}c2.5 3.5 3.7 5.5 3.7 7.5a3.7 3.7 0 0 1-7.4 0c0-2 1.2-4 3.7-7.5z`" />
       <path class="pool" d="M-10 -2.5h20M-5 -6h10" />
     </g>
+    <g v-else-if="type === 'swap'" class="live">
+      <path class="pole" d="M0 0v-32" /><path class="cap" d="M-5 -46h10M-6 -41.5h12M-6 -37h12M-5 -32.5h10" />
+      <g class="tip"><rect x="14" y="-66" width="33" height="19" rx="9.5" /><text x="30.5" y="-52">新</text></g>
+    </g>
     <g v-else class="live">
       <path class="pole" d="M0 0v-32" /><path class="cap" d="M-5 -46h10M-6 -41.5h12M-6 -37h12M-5 -32.5h10" />
       <path class="wave" d="M-13 -50a15 15 0 0 0 0 21M13 -50a15 15 0 0 1 0 21M-20 -56a24 24 0 0 0 0 33M20 -56a24 24 0 0 1 0 33" /><path class="cut" d="M-19 -61l38 43" />

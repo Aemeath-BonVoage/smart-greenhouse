@@ -1,7 +1,9 @@
 {
   "name": "greenhouse-web",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "shell": 2,
+  "repository": "github:Aemeath-BonVoage/smart-greenhouse",
   "type": "module",
   "scripts": {
     "dev": "vite",

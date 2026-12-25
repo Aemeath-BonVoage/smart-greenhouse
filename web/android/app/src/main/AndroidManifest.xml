@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 在线更新：原生部分有变化时，由系统安装新的安装包 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- 禁用系统备份：应用数据包含登录令牌。局域网后端通常没有证书，因此允许明文 http -->
     <application

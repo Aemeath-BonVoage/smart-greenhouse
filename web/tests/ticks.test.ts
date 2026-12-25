@@ -21,4 +21,5 @@ test('时间轴取整点，零点处显示日期', () => {
   const now = TODAY * 1440 + 560, text = (from: number, most: number) => timeTicks(from, now, most).map(m => m.text)
   expect(text(now - 1440, 8)).toEqual(['12:00', '15:00', '18:00', '21:00', '今天', '03:00', '06:00', '09:00'])
   expect(text(now - 3 * 1440, 8)).toEqual(['12:00', '12月22日', '12:00', '昨天', '12:00', '今天'])
+  expect(timeTicks((TODAY + 5) * 1440, (TODAY + 12) * 1440, 4).map(m => m.text)).toEqual(['12月29日', '12月31日', '1月2日', '昨天'])              // 跨年时不附加年份
 })

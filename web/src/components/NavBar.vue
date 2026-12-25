@@ -21,7 +21,7 @@ const unseen = computed(() => house.unseen.length)
     <div class="rail">
       <SlideThumb :at="at" :of="pages.length" />
       <RouterLink v-for="(p, i) in pages" :key="p.to" :to="p.to" :class="{ on: i === at }" :aria-current="i === at ? 'page' : undefined"><AppIcon :name="p.icon" :size="26" />{{ p.text }}
-        <b v-if="p.to === '/messages' && unseen" class="even">{{ unseen > 99 ? '99+' : unseen }}<span class="sr">条报警未处理</span></b>
+        <b v-if="p.to === '/messages' && unseen" class="even" :class="{ mild: house.mild }">{{ unseen > 99 ? '99+' : unseen }}<span class="sr">条报警未处理</span></b>
       </RouterLink>
     </div>
   </nav>
@@ -40,6 +40,7 @@ a {
 a:active { scale: .92; }
 a.on { color: var(--purple); }
 b { position: absolute; top: .1875rem; left: calc(50% + .375rem); min-width: 1.125rem; padding: 0 .3125rem; border-radius: var(--cap); background: var(--alert); color: #fff; font-size: .6875rem; line-height: 1.125rem; text-align: center; }
+.mild { background: var(--gold-ink); }
 
 @media (min-width: 960px) {
   nav { left: calc(1.25rem + var(--edge-left)); right: auto; bottom: auto; top: calc(50% - 5.5rem); translate: 0 -50%; padding: .375rem; --thin: .5; }

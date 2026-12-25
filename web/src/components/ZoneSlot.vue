@@ -15,7 +15,7 @@ defineEmits<{ pick: [] }>()
     <header>
       <button :aria-pressed="picked">{{ name }}</button><span class="soft small">{{ crop }}</span>
       <TransitionGroup name="pop">
-        <span v-for="b in bad.slice(0, 1)" :key="b.text" class="badge" :class="b.tone"><AppIcon :name="b.icon" :size="16" />{{ b.text }}{{ bad.length > 1 ? `等 ${bad.length} 项` : '' }}</span>
+        <span v-for="b in bad.slice(0, 1)" :key="b.icon" class="badge" :class="b.tone === 'note' ? 'mild' : b.tone"><AppIcon :name="b.icon" :size="16" />{{ b.text }}{{ bad.length > 1 ? `等 ${bad.length} 项` : '' }}</span>
         <span v-if="fixed !== null && !bad.length" key="fixed" class="badge mild"><AppIcon name="check" :size="16" />已校正 {{ fmt.RH(fixed) }}</span>
       </TransitionGroup>
     </header>
@@ -39,11 +39,12 @@ defineEmits<{ pick: [] }>()
 <style scoped>
 article { container-type: inline-size; position: relative; display: grid; grid-template: auto auto auto / 8.25rem minmax(0, 1fr); gap: .125rem var(--s4); padding: .875rem 1.125rem; cursor: pointer; }
 header { grid-column: 1 / -1; display: flex; align-items: baseline; gap: var(--s2); height: 1.75rem; }
-header button { font-weight: 650; font-size: var(--t4); white-space: nowrap; }
+header button { flex: none; font-weight: 650; font-size: var(--t4); white-space: nowrap; }
+header .soft { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 header button::after { content: ""; position: absolute; inset: 0; border-radius: 1.375rem; }
 header button:focus-visible { outline: 0; }
 header button:focus-visible::after { outline: 3px solid var(--gold); outline-offset: -3px; }
-header .badge { margin-left: auto; align-self: center; }
+header .badge { flex: none; margin-left: auto; align-self: center; }
 .gauge { align-self: center; }
 .gauge p { display: flex; align-items: center; justify-content: center; gap: .3125rem; margin-top: .125rem; font-size: var(--t1); color: var(--ink-2); }
 .gauge i { width: .5625rem; height: .5625rem; border-radius: 50%; border: 2px solid var(--gold); background: #fff; }

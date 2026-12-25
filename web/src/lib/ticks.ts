@@ -18,10 +18,10 @@ export function span(columns: Column[], least: number, also: number[] = []): [nu
   return [lo - extra, hi + extra]
 }
 
-/** 时间轴刻度：整点或整天，零点处显示日期，最多 most 个 */
+/** 时间轴刻度：整点或整天，零点处显示日期（不含年份），最多 most 个 */
 export function timeTicks(from: number, to: number, most: number, now = to): { t: number; text: string }[] {
-  const step = [10, 15, 30, 60, 120, 180, 240, 360, 720, DAY, 2 * DAY, 5 * DAY, 10 * DAY].find(s => (to - from) / s <= most) ?? 30 * DAY
+  const step = [10, 15, 30, 60, 120, 180, 240, 360, 720, DAY, 2 * DAY, 3 * DAY, 5 * DAY, 10 * DAY].find(s => (to - from) / s <= most) ?? 30 * DAY
   const first = Math.ceil(from / step)
   return Array.from({ length: Math.max(0, Math.floor(to / step) - first + 1) }, (_, i) => (first + i) * step)
-    .map(t => ({ t, text: t % DAY === 0 ? dayName(dayOf(t), dayOf(now)) : hm(t) }))
+    .map(t => ({ t, text: t % DAY === 0 ? dayName(dayOf(t), dayOf(now), dayOf(t)) : hm(t) }))
 }

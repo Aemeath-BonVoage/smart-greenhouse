@@ -6,6 +6,7 @@ import AlarmDetail from '../../components/AlarmDetail.vue'
 import AlarmRow from '../../components/AlarmRow.vue'
 import ListState from '../../components/ListState.vue'
 import SubPage from '../../components/SubPage.vue'
+import { pending } from '../../lib/alarms'
 import { dayName, dayOf } from '../../lib/format'
 import { byDay } from '../../lib/group'
 import { useSpot, wide } from '../../lib/wide'
@@ -18,7 +19,7 @@ const shown = computed(() => list.value.find(a => a.id === id.value) ?? (wide.va
 const today = computed(() => dayOf(house.now ?? list.value[0]?.t ?? 0))
 const groups = computed(() => [
   ...(house.unseen.length ? [{ title: '未处理', list: house.unseen }] : []),
-  ...byDay(list.value.filter(a => a.seen), a => a.t).map(g => ({ title: dayName(g.day, today.value), list: g.list })),
+  ...byDay(list.value.filter(a => !pending(a)), a => a.t).map(g => ({ title: dayName(g.day, today.value), list: g.list })),
 ])
 </script>
 

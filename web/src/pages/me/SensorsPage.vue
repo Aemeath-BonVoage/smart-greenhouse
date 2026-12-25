@@ -4,14 +4,13 @@ import { computed } from 'vue'
 import NoData from '../../components/NoData.vue'
 import SensorCard from '../../components/SensorCard.vue'
 import SubPage from '../../components/SubPage.vue'
-import { offBy } from '../../lib/sensor'
 import { useHouse } from '../../stores/house'
 
 const house = useHouse()
 const headline = computed(() => {
-  const all = (house.state?.zones ?? []).map((z, i) => ({ name: house.name(i + 1), level: offBy(z).level }))
+  const all = house.sensors.map((s, i) => ({ name: house.name(i + 1), level: s.level }))
   const of = (l: string) => all.filter(s => s.level === l).map(s => s.name).join('、')
-  return [of('lost') && `${of('lost')}传感器通信中断`, of('old') && `${of('old')}传感器建议更换`, of('watch') && `${of('watch')}传感器需关注`].filter(Boolean).join('，') || '各分区湿度传感器均正常'
+  return [of('lost') && `${of('lost')}传感器通信中断`, of('old') && `${of('old')}传感器建议更换`, of('check') && `${of('check')}传感器待校准`, of('watch') && `${of('watch')}传感器需关注`].filter(Boolean).join('，') || '各分区湿度传感器均正常'
 })
 </script>
 

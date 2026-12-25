@@ -30,11 +30,11 @@ test('由录像计算日报：统计截至当前时刻，不含通信中断时�
   const [before, today] = tape.days(TODAY - 1, TODAY, TODAY * 1440 + 1300, 90)
   expect([before.day, today.day]).toEqual([TODAY - 1, TODAY])
   expect(before.zones[0].minutes).toBe(1440)
-  expect(today.zones.map(z => z.minutes)).toEqual([1301 - 22, 1301, 1301, 1301])
+  expect(today.zones.map(z => z.minutes)).toEqual([1301 - 22, 1301 - 2, 1301, 1301])
   expect(today.zones[3].wet).toBeGreaterThan(15)                 // 洒水期间湿度超限
-  const z = today.zones[1], a = TODAY * 1440 - d.t, T = d.zones[1].T.slice(a, a + 1301)
+  const z = today.zones[2], a = TODAY * 1440 - d.t, T = d.zones[2].T.slice(a, a + 1301)
   expect(z.T).toEqual([Math.min(...T), expect.closeTo(T.reduce((s, v) => s + v, 0) / 1301, 6), Math.max(...T)])
-  expect(z.hours[1]).toBeCloseTo(d.zones[1].u[1].slice(a, a + 1301).reduce((s, v) => s + v, 0) / 60)
+  expect(z.hours[1]).toBeCloseTo(d.zones[2].u[1].slice(a, a + 1301).reduce((s, v) => s + v, 0) / 60)
   expect(tape.days(TODAY - 30, TODAY - 10, TODAY * 1440, 90)).toEqual([])
 })
 

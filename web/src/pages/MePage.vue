@@ -4,8 +4,9 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import AppIcon, { type IconName } from '../components/AppIcon.vue'
 import PickOne from '../components/PickOne.vue'
+import { fresh } from '../lib/app'
 import { ask } from '../lib/ask'
-import { offBy } from '../lib/sensor'
+import { LEVELS, type Level } from '../lib/sensor'
 import { useSpot } from '../lib/wide'
 import { ROLES } from '../lib/words'
 import { useHouse } from '../stores/house'
@@ -18,8 +19,8 @@ const deep = computed(() => route.path !== '/me')
 useSpot(() => deep.value)
 
 const sensors = computed(() => {
-  const all = (house.state?.zones ?? []).map(offBy), lost = all.filter(s => s.level === 'lost').length, old = all.filter(s => s.level === 'old').length
-  return !all.length ? {} : lost ? { say: `${lost} 个通信中断`, mild: true } : old ? { say: `${old} 个建议更换`, mild: true } : { say: '正常' }
+  const of = (l: Level) => house.sensors.filter(s => s.level === l).length, worst = (['lost', 'old', 'check', 'watch'] as const).find(of)
+  return !house.sensors.length ? {} : worst ? { say: `${of(worst)} 个${LEVELS[worst].name}`, mild: true } : { say: '正常' }
 })
 const groups = computed<Item[][]>(() => [
   [
@@ -31,7 +32,7 @@ const groups = computed<Item[][]>(() => [
     { to: 'rules', text: '报警设置', icon: 'alarm' }, { to: 'notify', text: '通知设置', icon: 'bell' },
     ...(session.owner ? [{ to: 'members', text: '成员', icon: 'people' } as Item] : []),
   ],
-  [{ to: 'account', text: '修改密码', icon: 'lock' }, { to: 'help', text: '使用帮助', icon: 'doubt' }, { to: 'privacy', text: '隐私政策', icon: 'privacy' }, { to: 'about', text: '关于', icon: 'info' }],
+  [{ to: 'account', text: '修改密码', icon: 'lock' }, { to: 'help', text: '使用帮助', icon: 'doubt' }, { to: 'privacy', text: '隐私政策', icon: 'privacy' }, { to: 'about', text: '关于', icon: 'info', say: fresh.value && '有新版本', mild: true }],
   ...(house.film || house.online.sim ? [[{ to: 'desk', text: '仿真控制台', icon: 'stage' } as Item]] : []),
 ])
 

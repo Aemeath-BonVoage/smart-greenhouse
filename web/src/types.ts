@@ -46,11 +46,11 @@ export type Command =
   | { type: 'update'; version?: string }                         // 版本由后端记录，下发时省略
 export type SimCommand =
   | { type: 'speed'; value: number }
-  | { type: 'door' | 'splash' | 'mute'; zone: number; minutes: number }
+  | { type: 'door' | 'splash' | 'mute' | 'swap'; zone: number; minutes: number }
   | { type: 'jump'; zone: number; value: number }
 
 /** 仿真控制台触发的扰动。后端不下发该信息，由客户端记录 */
-export interface Act { type: 'jump' | 'door' | 'splash' | 'mute'; zone: number; from: number; to: number; value?: number }
+export interface Act { type: 'jump' | 'door' | 'splash' | 'mute' | 'swap'; zone: number; from: number; to: number; value?: number }
 
 // ---- 账号 ----
 export type Role = 'owner' | 'operator' | 'viewer'

@@ -4,8 +4,8 @@ import { computed } from 'vue'
 import { fmt, num } from '../lib/format'
 
 const p = defineProps<{ before: number; after: number }>()
-const MOST = 8                                                   // 标尺范围 −8～8 %RH
-const place = (v: number) => (Math.min(MOST, Math.max(-MOST, v)) + MOST) / (2 * MOST) * 100
+const most = computed(() => Math.max(8, Math.abs(p.before), Math.abs(p.after)))              // 标尺范围，不小于 ±8 %RH
+const place = (v: number) => (v / most.value + 1) * 50
 const a = computed(() => place(p.before)), b = computed(() => place(p.after))
 </script>
 
@@ -18,9 +18,10 @@ const a = computed(() => place(p.before)), b = computed(() => place(p.after))
 
 <style scoped>
 div { display: flex; flex-wrap: wrap; align-items: center; gap: .125rem var(--s4); font-size: .8125rem; color: var(--ink-2); }
+div > span { white-space: nowrap; }
 b { color: var(--ink); font-weight: 650; }
-.rule { position: relative; flex: 0 1 11rem; min-width: 7rem; height: 1.25rem; }
-@media (min-width: 960px) { div { display: grid; grid-template-columns: 1fr 11rem; } div > span { text-align: right; } }
+.rule { position: relative; flex: 0 1 11rem; min-width: 3rem; height: 1.25rem; }
+@media (min-width: 960px) { div { display: grid; grid-template-columns: 1fr minmax(3rem, 11rem); } div > span { text-align: right; } }
 .rule::before { content: ""; position: absolute; inset: calc(50% - 1px) 0 auto; height: 2px; border-radius: 1px; background: rgb(42 36 48 / .13); }
 .rule i { position: absolute; top: 50%; }
 .zero { left: 50%; width: 2px; height: .625rem; translate: -50% -50%; border-radius: 1px; background: rgb(42 36 48 / .3); }

@@ -12,6 +12,7 @@ public class MainActivity extends BridgeActivity {
         long limit = SystemClock.uptimeMillis() + 4000;
         SplashScreen.installSplashScreen(this).setKeepOnScreenCondition(() -> !ScreenPlugin.ready && SystemClock.uptimeMillis() < limit);
         registerPlugin(ScreenPlugin.class);
+        registerPlugin(UpdatePlugin.class);
         super.onCreate(state);
     }
 }

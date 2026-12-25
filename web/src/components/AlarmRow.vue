@@ -1,7 +1,7 @@
 <!-- 报警列表项 -->
 <script setup lang="ts">
 import { sayError } from '../data/source'
-import { ALARMS, alarmDetail, alarmState, alarmTitle } from '../lib/alarms'
+import { ALARMS, alarmDetail, alarmState, alarmTitle, pending } from '../lib/alarms'
 import { vBlock } from '../lib/block'
 import { hm, when } from '../lib/format'
 import { say } from '../lib/toast'
@@ -16,13 +16,13 @@ const done = (a: Alarm) => house.seen(session.name, a.id).then(() => { if (house
 </script>
 
 <template>
-  <li :class="[`l${alarm.level}`, { picked, over: alarm.end !== null, seen: alarm.seen }]">
+  <li :class="[`l${alarm.level}`, { picked, over: alarm.end !== null, seen: !pending(alarm) }]">
     <span class="dot"><AppIcon :name="ALARMS[alarm.kind].icon" :size="22" /></span>
     <h3><RouterLink :to="`/messages/alarms/${alarm.id}`" replace>{{ alarmTitle(alarm, house.name) }}</RouterLink><em v-if="alarm.level === 2 && alarm.end === null">紧急</em></h3>
     <p class="how">{{ alarmDetail(alarm) }}</p>
     <p class="state lines">{{ alarmState(alarm, house.now ?? alarm.t) }}</p>
-    <time class="even">{{ alarm.seen ? hm(alarm.t) : when(alarm.t, house.now) }}</time>
-    <button v-if="!alarm.seen && session.hands" v-block="session.away" class="btn" @click="done(alarm)">标为已处理</button>
+    <time class="even">{{ pending(alarm) ? when(alarm.t, house.now) : hm(alarm.t) }}</time>
+    <button v-if="pending(alarm) && session.hands" v-block="session.away" class="btn" @click="done(alarm)">标为已处理</button>
   </li>
 </template>
 

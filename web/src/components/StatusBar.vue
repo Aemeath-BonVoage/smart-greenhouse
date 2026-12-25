@@ -33,7 +33,7 @@ watch(() => !!strip.value, on => emit('cut', on), { immediate: true })
 <template>
   <header :class="{ home: route.path === '/', tall: house.story }">
     <div v-lens class="glass bar">
-      <Transition name="pop"><RouterLink v-if="house.unseen.length" to="/messages/alarms" class="badge wide"><AppIcon name="alarm" :size="16" />{{ house.unseen.length }} 条报警</RouterLink></Transition>
+      <Transition name="pop"><RouterLink v-if="house.unseen.length" to="/messages/alarms" class="badge wide" :class="{ mild: house.mild }"><AppIcon name="alarm" :size="16" />{{ house.unseen.length }} 条报警</RouterLink></Transition>
       <time v-if="route.path !== '/' && house.now !== null" class="figure even wide">{{ when(house.now, house.now) }}</time>
       <p><i :class="label.tone" />{{ label.text }}</p>
     </div>

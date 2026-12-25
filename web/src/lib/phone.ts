@@ -8,18 +8,23 @@ import { watch } from 'vue'
 import type { Router } from 'vue-router'
 import { layered } from './layers'
 import { above, pieces } from './path'
+import { settled } from './update'
 
 /** 自定义原生插件，见 android 目录的 ScreenPlugin.java */
 const screen = registerPlugin<{
   ready(): Promise<void>
   dark(o: { on: boolean }): Promise<void>
-  addListener(event: 'edges', on: (e: Record<'top' | 'right' | 'bottom' | 'left', number>) => void): Promise<PluginListenerHandle>
+  addListener(event: 'edges', on: (e: Edges) => void): Promise<PluginListenerHandle>
 }>('Screen')
+type Edges = Record<'top' | 'right' | 'bottom' | 'left', number>
+const EDGES = 'gh-edges'
 
 /** 页面挂载后调用。dark：当前画面是否为深色 */
 export async function settle(router: Router, dark: () => boolean) {
   const { style } = document.documentElement
-  screen.addListener('edges', e => { for (const [k, v] of Object.entries(e)) style.setProperty(`--edge-${k}`, `${v}px`) })
+  const put = (e: Partial<Edges>) => { for (const [k, v] of Object.entries(e)) style.setProperty(`--edge-${k}`, `${v}px`) }
+  put(JSON.parse(sessionStorage.getItem(EDGES) ?? '{}'))         // 原生外壳仅在尺寸变化时通知，更新后重新加载时沿用已有的值
+  screen.addListener('edges', e => { put(e); sessionStorage.setItem(EDGES, JSON.stringify(e)) })
   // 返回键：依次关闭弹层、返回上级页面，位于总览时切换到后台
   App.addListener('backButton', () => {
     if (layered()) return history.back()
@@ -30,7 +35,7 @@ export async function settle(router: Router, dark: () => boolean) {
   LocalNotifications.addListener('localNotificationActionPerformed', a => { router.push(String(a.notification.extra?.to ?? '/messages/alarms')) })
   watch(dark, on => { screen.dark({ on }) }, { immediate: true })
   await router.isReady()
-  requestAnimationFrame(() => requestAnimationFrame(() => screen.ready()))         // 首帧绘制完成后关闭启动画面
+  requestAnimationFrame(() => requestAnimationFrame(() => screen.ready().then(settled)))       // 首帧绘制完成后关闭启动画面
 }
 
 export const mayNotify = async () => (await LocalNotifications.checkPermissions()).display === 'granted'

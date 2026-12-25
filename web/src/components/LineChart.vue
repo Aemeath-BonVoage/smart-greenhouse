@@ -30,15 +30,17 @@ const path = (c: Column) => {
     return s
   }).join('')
 }
-/** 参考线文字的位置：在右上、左上、右下、左下中选择遮挡曲线最少的一处 */
+/** 参考线文字的位置：在参考线上方和下方由右至左各取 9 处，选择遮挡曲线最少的一处 */
 const rules = computed(() => (p.rules ?? []).map(r => {
-  const wide = [...r.text].reduce((n, c) => n + (c > '~' ? 12 : 7), 4), level = y(r.value)
-  const places = [[false, -5], [true, -5], [false, 16], [true, 16]].map(([left, down]) => ({ left: left as boolean, at: level + (down as number), hits: 0 }))
+  const wide = [...r.text].reduce((n, c) => n + (c > '~' ? 12 : 7), 4), level = y(r.value), room = Math.max(0, p.width - 2 - wide - LEFT)
+  const places = [-5, 16].flatMap(down => Array.from({ length: 9 }, (_, k) => ({ end: p.width - 2 - room * k / 8, at: level + down, hits: 0 })))
   for (const { values } of p.lines) {
+    let last: number | undefined
     values.forEach((v, i) => {
-      if (v == null) return
-      const a = p.x(p.t[i]), b = y(v)
-      for (const s of places) if ((s.left ? a < LEFT + wide : a > p.width - wide) && b > s.at - 13 && b < s.at + 4) s.hits++
+      if (v == null) return void (last = undefined)
+      const a = p.x(p.t[i]), b = y(v), top = Math.min(b, last ?? b), low = Math.max(b, last ?? b)            // 计入与前一点之间的连线
+      for (const s of places) if (a > s.end - wide - 2 && a < s.end + 3 && low > s.at - 13 && top < s.at + 4) s.hits++
+      last = b
     })
   }
   return { ...r, ...places.reduce((a, b) => (b.hits < a.hits ? b : a)) }
@@ -60,7 +62,7 @@ const dots = computed(() => (p.at < 0 ? [] : p.lines.flatMap(l => {
     </g>
     <g v-for="r in rules" :key="r.value" class="rule" :class="{ mild: r.mild }">
       <line :x1="LEFT" :x2="width" :y1="y(r.value)" :y2="y(r.value)" />
-      <text :x="r.left ? LEFT + 2 : width - 2" :y="r.at" :class="{ left: r.left }">{{ r.text }}</text>
+      <text :x="r.end" :y="r.at">{{ r.text }}</text>
     </g>
     <path v-for="l in lines" :key="l.name" :d="path(l.values)" :stroke="l.color" />
     <circle v-for="(d, i) in dots" :key="i" :cx="d.x" :cy="d.y" r="4.5" :fill="d.color" />
@@ -76,7 +78,6 @@ text { font: 500 .75rem var(--figure); fill: var(--ink-2); text-anchor: end; fon
 .band { fill: rgb(196 48 28 / .08); }
 .rule text { fill: var(--alert-ink); font-weight: 600; paint-order: stroke; stroke: #fff; stroke-width: 4px; stroke-linejoin: round; }
 .mild text { fill: var(--gold-ink); }
-text.left { text-anchor: start; }
 path { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 circle { stroke: #fff; stroke-width: 2; }
 </style>

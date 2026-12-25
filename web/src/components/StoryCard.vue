@@ -17,7 +17,7 @@ const house = useHouse()
   <section v-if="story || car" v-lens class="pane" :class="{ open: story }" aria-label="当前事件">
     <header>
       <h2 v-if="story">{{ story.title }}</h2>
-      <p v-if="car"><AppIcon name="car" :size="22" />小车{{ carText(car, house.name) }}</p>
+      <p v-if="car"><AppIcon name="car" :size="22" />小车{{ house.online.car ? carText(car, house.name) : '离线' }}</p>
     </header>
     <div class="fold"><div>
       <ol v-if="story" aria-live="polite">

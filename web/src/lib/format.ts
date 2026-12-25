@@ -35,8 +35,8 @@ export function md(day: number, near = day): string {
   return `${year === new Date(near * 86_400_000).getUTCFullYear() ? '' : `${year}年`}${d.getUTCMonth() + 1}月${d.getUTCDate()}日`
 }
 export const weekday = (day: number) => `周${'四五六日一二三'[((day % 7) + 7) % 7]}`                  // 1970-01-01 为星期四
-/** 日序号 → 今天、昨天、12月22日 */
-export const dayName = (day: number, today: number) => ({ '-1': '明天', 0: '今天', 1: '昨天' })[today - day] ?? md(day, today)
+/** 日序号 → 今天、昨天、12月22日。与 near 不在同一年时附加年份 */
+export const dayName = (day: number, today: number, near = today) => ({ '-1': '明天', 0: '今天', 1: '昨天' })[today - day] ?? md(day, near)
 export const when = (t: Maybe, now: Maybe) => (t == null ? NONE : `${dayName(dayOf(t), dayOf(now ?? t))} ${hm(t)}`)
 
 /** 时长：35 分钟、1.5 小时、2 天 */

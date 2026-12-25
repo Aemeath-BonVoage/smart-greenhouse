@@ -1,4 +1,5 @@
 /** 演示模式的数据源：播放录像。操作只影响当前显示，不修改录像 */
+import { pending } from '../lib/alarms'
 import { DAY, dayOf, localMinutes } from '../lib/format'
 import { slotAt } from '../lib/plan'
 import { type BootReason, type CarRow, type Command, DEVICES, type FilmFile, type Info, type Settings, type SimCommand, type Slot, type State } from '../types'
@@ -90,7 +91,7 @@ export class DemoSource extends DemoDesk implements Source {
 
   async houses() {
     const { state, online } = await this.state()
-    return [{ id: HOUSE, name: this.book.name, online, state, alarms: (await this.alarms()).filter(a => !a.seen).length }]
+    return [{ id: HOUSE, name: this.book.name, online, state, alarms: (await this.alarms()).filter(pending).length }]
   }
   async state() {
     return {
@@ -109,7 +110,7 @@ export class DemoSource extends DemoDesk implements Source {
   }
   async alarms(before = Infinity) { return this.tape.alarms(this.now).filter(a => a.id < before).slice(0, 50).map(a => this.mark(a)) }
   async seen(id?: number) {
-    const some = (await this.alarms()).filter(a => !a.seen && (id === undefined || a.id === id))
+    const some = (await this.alarms()).filter(a => pending(a) && (id === undefined || a.id === id))
     this.handle(some.map(a => a.id))
     for (const a of some) this.on?.message({ topic: 'alarm', data: this.mark(a) })
   }

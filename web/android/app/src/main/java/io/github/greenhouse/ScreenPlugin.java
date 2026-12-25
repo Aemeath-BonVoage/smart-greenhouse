@@ -17,7 +17,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 /** 屏幕适配：内容延伸至状态栏和导航栏下方，并将其尺寸传给网页；键盘弹出时上移页面 */
 @CapacitorPlugin(name = "Screen")
 public class ScreenPlugin extends Plugin {
-    static boolean ready = false;
+    static volatile boolean ready = false;
 
     @Override
     public void load() {

@@ -1,5 +1,8 @@
 apply plugin: 'com.android.application'
 
+// 版本号统一在 web/package.json 中定义。shell 为原生部分的版本，仅在原生部分有变化时递增
+def info = new groovy.json.JsonSlurper().parse(file('../../package.json'), 'UTF-8')
+
 android {
     namespace 'io.github.greenhouse'
     compileSdk rootProject.ext.compileSdkVersion
@@ -7,8 +10,8 @@ android {
         applicationId 'io.github.greenhouse'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName '1.0.0'
+        versionCode info.shell
+        versionName info.version
     }
     buildTypes {
         release {

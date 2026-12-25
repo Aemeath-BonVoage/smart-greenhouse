@@ -1,6 +1,6 @@
 <!-- 关于：版本信息与开源许可 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { dependencies, version } from '../../../package.json'
 import SubPage from '../../components/SubPage.vue'
 import { useHouse } from '../../stores/house'
@@ -8,6 +8,7 @@ import { inApp } from '../../lib/app'
 import { useSession } from '../../stores/session'
 
 const house = useHouse(), session = useSession(), icon = `${import.meta.env.BASE_URL}icon.svg`
+const UpdateCard = defineAsyncComponent(() => import('../../components/UpdateCard.vue'))        // 仅 APP 使用
 const server = ref('')
 watch(() => house.link.up, up => { if (up && !house.film) session.health().then(h => { server.value = h.version }, () => {}) }, { immediate: true })
 const rows = computed(() => [
@@ -32,6 +33,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
   <SubPage title="关于" up="/me">
     <div class="face"><img :src="icon" alt="" width="76" height="76"><b>智慧大棚</b><p class="soft lines">大棚环境监测与控制系统</p></div>
     <div class="list"><p v-for="[k, v] in rows" :key="k" class="row"><b>{{ k }}</b><span class="end even">{{ v }}</span></p></div>
+    <UpdateCard v-if="inApp()" />
     <h2>开源组件</h2>
     <div class="list"><p v-for="l in LIBS" :key="l.key" class="row lib"><b>{{ l.name }}</b><span class="end even">{{ dependencies[l.key] }}</span><small lang="en">{{ l.by }}</small></p></div>
     <details class="sheet"><summary>MIT 许可证全文</summary><p lang="en">{{ MIT }}</p></details>

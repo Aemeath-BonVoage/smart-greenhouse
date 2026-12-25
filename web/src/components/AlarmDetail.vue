@@ -3,10 +3,11 @@
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { sayError } from '../data/source'
-import { ALARMS, alarmDetail, alarmLines, alarmState, alarmTitle, helper } from '../lib/alarms'
+import { ALARMS, alarmDetail, alarmLines, alarmState, alarmTitle, helper, pending } from '../lib/alarms'
 import { vBlock } from '../lib/block'
 import { when } from '../lib/format'
 import { useHistory } from '../lib/history'
+import { offText } from '../lib/sensor'
 import { say } from '../lib/toast'
 import { useHouse } from '../stores/house'
 import { useSession } from '../stores/session'
@@ -28,6 +29,12 @@ const { data, wrong } = useHistory(() => span.value)
 const chart = computed(() => data.value && data.value.t.length > 1 ? alarmLines(p.alarm.kind, data.value) : null)
 const rules = computed(() => (p.alarm.limit == null || p.alarm.kind === 'bias' ? [] : [{ value: p.alarm.limit, text: `阈值 ${kind.value.say(p.alarm.limit)}` }]))
 
+/** 未恢复的偏差报警显示当前偏差，估计不可靠时不显示 */
+const off = computed(() => {
+  const a = p.alarm, z = a.kind === 'bias' && a.end === null ? house.state?.zones[a.zone - 1] : undefined
+  return z && !z.lost && !z.doubt ? offText(z.RH - z.RHfix) : ''
+})
+
 const done = () => house.seen(session.name, p.alarm.id).then(() => session.saved('已标为已处理'), e => say(sayError(e), true))
 function control() {
   house.zone = p.alarm.zone
@@ -39,8 +46,8 @@ function control() {
   <article>
     <header>
       <span class="dot" :class="`l${alarm.level}`"><AppIcon :name="kind.icon" :size="26" /></span>
-      <div><h2>{{ alarmTitle(alarm, house.name) }}</h2><p class="lines">{{ alarmDetail(alarm) }}</p></div>
-      <span class="badge" :class="alarm.end === null ? '' : 'calm'">{{ alarm.end === null ? '未恢复' : '已恢复' }}</span>
+      <div><h2>{{ alarmTitle(alarm, house.name) }}</h2><p class="lines">{{ alarmDetail(alarm) }}</p><p v-if="off" class="soft even">当前{{ off }}，控制器已校正</p></div>
+      <span class="badge" :class="alarm.end !== null ? 'calm' : alarm.level ? '' : 'mild'">{{ alarm.end === null ? '未恢复' : '已恢复' }}</span>
     </header>
     <p class="soft even">{{ when(alarm.t, now) }} 触发，{{ alarmState(alarm, now) }}{{ alarm.seen ? `。处理人：${alarm.seen}` : '' }}</p>
 
@@ -53,7 +60,7 @@ function control() {
     <section><h3>处理建议</h3><ol><li v-for="t in kind.todo" :key="t">{{ t }}</li></ol></section>
 
     <footer>
-      <button v-if="!alarm.seen && session.hands" v-block="session.away" class="btn main" @click="done">标为已处理</button>
+      <button v-if="pending(alarm) && session.hands" v-block="session.away" class="btn main" @click="done">标为已处理</button>
       <button v-if="helper[alarm.kind]" class="btn" @click="control">前往控制</button>
       <button v-if="alarm.kind === 'bias' || alarm.kind === 'lost'" class="btn" @click="router.push('/me/sensors')">传感器状态</button>
       <button v-if="alarm.kind === 'offline'" class="btn" @click="router.push('/me/controller')">控制器状态</button>

@@ -1,7 +1,7 @@
 <!-- 底部消息条，置于最上层，弹层打开时仍可见 -->
 <script setup lang="ts">
 import { nextTick, useTemplateRef, watch } from 'vue'
-import { toast } from '../lib/toast'
+import { hush, toast } from '../lib/toast'
 import AppIcon from './AppIcon.vue'
 
 const box = useTemplateRef<HTMLElement>('box')
@@ -10,11 +10,17 @@ watch(toast, async t => {
   if (box.value?.matches(':popover-open')) box.value.hidePopover()
   if (t) box.value?.showPopover()
 })
+function act() {
+  const act = toast.value?.act                                   // 连续点击时，消息条可能已关闭
+  hush()
+  act?.run()
+}
 </script>
 
 <template>
   <div ref="box" popover="manual" class="pane" :class="{ bad: toast?.bad }" role="status">
     <AppIcon :name="toast?.bad ? 'info' : 'check'" :size="20" />{{ toast?.text }}
+    <button v-if="toast?.act" class="btn main" @click="act">{{ toast.act.text }}</button>
   </div>
 </template>
 
@@ -23,6 +29,7 @@ div { position: fixed; inset: auto 0 calc(var(--edge-bottom) + 5.75rem); margin:
 div:popover-open { display: flex; align-items: center; gap: var(--s2); animation: up 320ms cubic-bezier(.2, .8, .25, 1); }
 svg { color: var(--purple); }
 .bad svg { color: var(--gold-ink); }
+.btn { min-height: 2.5rem; margin: 0 -.75rem 0 var(--s2); }
 @keyframes up { from { opacity: 0; translate: 0 1rem; scale: .94; } }
 @media (min-width: 960px) { div { bottom: 2rem; } }
 </style>

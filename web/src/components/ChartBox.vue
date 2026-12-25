@@ -16,7 +16,7 @@ onBeforeUnmount(() => size.disconnect())
 
 const from = computed(() => p.t[0] ?? 0), to = computed(() => Math.max(from.value + 1, p.t.at(-1) ?? 0))
 const x = (m: number) => LEFT + (m - from.value) / (to.value - from.value) * (width.value - LEFT - RIGHT)
-const axis = computed(() => timeTicks(from.value, to.value, Math.max(2, Math.floor(width.value / 92)), p.now))
+const axis = computed(() => timeTicks(from.value, to.value, Math.max(2, Math.floor(width.value / 76)), p.now))
 const at = ref<number | null>(null)
 const i = computed(() => (at.value === null || !p.t.length ? -1 : nearest(p.t, at.value))), shown = computed(() => (i.value < 0 ? p.t.length - 1 : i.value))
 function point(e: PointerEvent) {

@@ -5,7 +5,9 @@ import { forget, keep, keepHouses, recall, recallHouses } from '../data/cache'
 import { Outbox, type Progress } from '../data/outbox'
 import type { Link, Source } from '../data/source'
 import { paceOf, type Mark } from '../lib/acts'
+import { pending } from '../lib/alarms'
 import { usePages } from '../lib/pages'
+import { offBy } from '../lib/sensor'
 import { storyOf } from '../lib/story'
 import type { Act, Alarm, CarState, Command, CommandRecord, HouseEvent, HouseItem, Info, Message, Note, Online, Settings, SimCommand, State } from '../types'
 
@@ -27,7 +29,7 @@ export const useHouse = defineStore('house', () => {
   const ready = ref(false)                                       // 首次查询已完成，此后无数据即为确实无数据
   const zone = ref(1)                                            // 所选分区，各页面共用
   const speed = ref<number | null>(null)                         // 仿真速度。后端不提供，由小车上报的时间估计，初始为未知
-  const done = shallowRef<Act[]>([])                             // 本次会话中触发的扰动
+  const done = shallowRef<(Act & { house: string })[]>([])       // 本次会话中触发的扰动
   const rang = shallowRef<Alarm | null>(null)                    // 最近推送的报警，不含补传的历史报警
 
   const events = usePages<HouseEvent>(e => e.n, b => source.value!.events(b))
@@ -38,14 +40,19 @@ export const useHouse = defineStore('house', () => {
 
   const now = computed(() => state.value?.t ?? null)
   const film = computed(() => source.value?.film)
-  const acts = computed(() => film.value?.acts ?? done.value)
+  const acts = computed<Act[]>(() => film.value?.acts ?? done.value.filter(a => a.house === id.value))
   const active = computed(() => alarms.list.value.filter(a => a.end === null))               // 未恢复的报警
-  const unseen = computed(() => alarms.list.value.filter(a => !a.seen))
+  const unseen = computed(() => alarms.list.value.filter(pending))
+  const mild = computed(() => unseen.value.every(a => !a.level))                             // 待处理的报警均为提示级
+  /** 各分区湿度传感器的状态 */
+  const sensors = computed(() => (state.value?.zones ?? []).map((z, i) =>
+    offBy(z, settings.value?.alarms.bias.limit, active.value.some(a => a.kind === 'bias' && a.zone === i + 1))))
   const none = computed(() => ready.value && !houses.value?.length)                          // 尚未接入大棚
   /** 湿度报警阈值，报警关闭时为 null */
   const wetLimit = computed(() => { const r = settings.value?.alarms.wet; return r ? (r.on ? r.limit ?? 90 : null) : 90 })
   const name = (z: number) => (z ? settings.value?.zones[z - 1]?.name || `${z} 区` : '整棚')
-  const story = computed(() => (now.value === null ? null : storyOf(events.list.value, acts.value, car.value, now.value, name)))
+  const story = computed(() => (now.value === null ? null : storyOf(
+    events.list.value, acts.value, online.value.car ? car.value : null, now.value, name, z => !!state.value?.zones[z - 1]?.doubt, settings.value?.alarms.bias.limit)))
 
   let stop = () => {}, saved = 0, mark: Mark | null = null
   let outbox = new Outbox(() => Promise.reject())
@@ -119,7 +126,7 @@ export const useHouse = defineStore('house', () => {
         const rewound = state.value && m.data.t < state.value.t  // 录像回退或仿真重新启动
         state.value = m.data
         at.value = Date.now()
-        if (rewound) { lists.forEach(l => l.clear()); resync() }
+        if (rewound) { lists.forEach(l => l.clear()); done.value = []; resync() }
         save()
         break
       }
@@ -203,12 +210,12 @@ export const useHouse = defineStore('house', () => {
     if (c.type === 'speed') { speed.value = c.value; mark = null }
     else {
       const from = now.value ?? 0
-      done.value = [...done.value, { type: c.type, zone: c.zone, from, to: from + ('minutes' in c ? c.minutes : 0), value: 'value' in c ? c.value : undefined }]
+      done.value = [...done.value, { house: id.value, type: c.type, zone: c.zone, from, to: from + ('minutes' in c ? c.minutes : 0), value: 'value' in c ? c.value : undefined }]
     }
   }
 
   return {
     source, link, id, houses, none, online, state, car, info, settings, at, ready, zone, speed, acts, film, story, rang, now, wetLimit, name,
-    events, alarms, commands, notes, active, unseen, start, close, pick, refreshHouses, save, send, change, dropHouse, seen, sim, resync,
+    events, alarms, commands, notes, active, unseen, mild, sensors, start, close, pick, refreshHouses, save, send, change, dropHouse, seen, sim, resync,
   }
 })

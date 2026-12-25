@@ -15,6 +15,7 @@ import { alarmTitle } from '../lib/alarms'
 import { troubles } from '../lib/devices'
 import { dayOf, fmt, hm, md, weekday } from '../lib/format'
 import { vLens } from '../lib/lens'
+import { marksOf } from '../lib/sensor'
 import { drifted } from '../lib/story'
 import { useHouse } from '../stores/house'
 import { useStage } from '../stores/stage'
@@ -30,10 +31,10 @@ const doors = computed(() => busyWith('door')), wet = computed(() => busyWith('s
 const names = computed(() => (house.state?.zones ?? []).map((_, i) => house.name(i + 1)))
 const bad = computed(() => (house.state?.zones ?? []).map((z, i) => troubles(z, i + 1, house.active)))
 const limit = computed(() => house.wetLimit ?? 100)
-/** 最近一次校准的分区及校正量 */
+/** 最近一次校准后的校正量，偏差已消除时不显示 */
 const fixed = (zone: number) => {
   const e = house.events.list.find(x => x.type === 'check' && x.zone === zone)
-  return e?.type === 'check' && drifted(e) && (house.now ?? 0) - e.t < 20 ? Math.abs(e.after - e.before) : null
+  return e?.type === 'check' && drifted(e) && Math.abs(e.after) > marksOf(house.settings?.alarms.bias.limit).watch && (house.now ?? 0) - e.t < 20 ? Math.abs(e.after) : null
 }
 const night = computed(() => (house.state?.out.G ?? 1) < 1)
 
@@ -71,7 +72,7 @@ onBeforeUnmount(() => size.disconnect())
       <div v-if="!stage.flat" v-lens class="glass views"><PickOne v-model="stage.view" label="视角" :options="[...views]" /></div>
     </div>
 
-    <RouterLink v-if="house.unseen.length" to="/messages/alarms" class="pane news">
+    <RouterLink v-if="house.unseen.length" to="/messages/alarms" class="pane news" :class="{ mild: house.mild }">
       <span><AppIcon name="alarm" :size="22" /></span>
       <div><b>{{ house.unseen.length }} 条报警未处理</b><p class="soft small">{{ alarmTitle(house.unseen[0], house.name) }}</p></div><AppIcon name="arrow" :size="20" />
     </RouterLink>
@@ -121,6 +122,7 @@ onBeforeUnmount(() => size.disconnect())
 .desk { order: 2; justify-self: center; display: flex; align-items: center; gap: var(--s2); min-height: 2.75rem; padding: 0 1.25rem 0 var(--s4); color: var(--purple); font-size: var(--t2); font-weight: 600; text-decoration: none; }
 .news { display: flex; align-items: center; gap: var(--s3); padding: .625rem var(--s4) .625rem .75rem; color: var(--ink); text-decoration: none; }
 .news > span { flex: none; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border-radius: 50%; background: var(--alert); color: #fff; }
+.news.mild > span { background: var(--gold-wash); color: var(--gold-ink); }
 .news > svg { margin-left: auto; color: var(--ink-2); }
 .dock { padding: .375rem; }
 .rail { position: relative; display: grid; --x: 0; --y: 1; --thumb-r: 1.375rem; --thumb: rgb(255 255 255 / .62); }

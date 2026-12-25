@@ -1,7 +1,7 @@
 <!-- 三维场景容器。进入时加载三维库，离开时释放资源。plain：仅作背景，不显示标牌、不响应点击 -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
-import type { Trouble } from '../lib/devices'
+import { alertOf, type Trouble } from '../lib/devices'
 import { num } from '../lib/format'
 import { type Sky, skyCss } from '../lib/sky'
 import type { HouseScene, Pad, View } from '../scene'
@@ -51,9 +51,9 @@ onBeforeUnmount(() => { gone = true; off(); scene?.dispose(); scene = null })
 
 /** 标牌内容：优先显示异常，无异常时显示湿度 */
 const said = (rh: number, i: number) =>
-  [p.bad?.[i]?.[0]?.text, p.doors.includes(i + 1) && '侧门开启', p.wet.includes(i + 1) && '地面洒水'].filter(Boolean).join('，') || `${num(rh, 1)} %RH`
+  [alertOf(p.bad?.[i])?.text, p.doors.includes(i + 1) && '侧门开启', p.wet.includes(i + 1) && '地面洒水'].filter(Boolean).join('，') || `${num(rh, 1)} %RH`
 
-const update = () => scene?.update(p.state, p.doors, p.wet, (p.bad ?? []).map(b => b.find(x => x.tone !== 'lost')?.tone ?? null), p.limit ?? 90)
+const update = () => scene?.update(p.state, p.doors, p.wet, (p.bad ?? []).map(b => b.find(x => x.tone === 'bad' || x.tone === 'mild')?.tone ?? null), p.limit ?? 90)
 watch(() => [p.state, p.doors, p.wet, p.bad, p.limit], update)
 watch(() => p.car, c => c && scene?.car(c))
 watch(() => p.zone, z => scene?.select(z))
@@ -63,8 +63,8 @@ watch(() => p.pad, x => scene?.setPad(x))
 
 <template>
   <div ref="host" class="host" :class="{ ready, plain }" role="img" aria-label="大棚三维场景，从左至右依次为 1～4 区">
-    <div v-for="(z, i) in state.zones" :key="i" ref="tags" class="tag" :class="[bad?.[i]?.[0]?.tone, { busy: doors.includes(i + 1) || wet.includes(i + 1) }]">
-      <span><b>{{ names?.[i] }}</b><AppIcon v-if="bad?.[i]?.[0]" :name="bad[i][0].icon" :size="14" />
+    <div v-for="(z, i) in state.zones" :key="i" ref="tags" class="tag" :class="[alertOf(bad?.[i])?.tone, { busy: doors.includes(i + 1) || wet.includes(i + 1) }]">
+      <span><b>{{ names?.[i] }}</b><AppIcon v-if="alertOf(bad?.[i])" :name="alertOf(bad?.[i])!.icon" :size="14" />
         {{ said(z.RHfix, i) }}</span>
     </div>
   </div>

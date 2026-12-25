@@ -65,7 +65,7 @@ const checked = (zone: number) => {
           <header><h2>巡检小车</h2><p class="soft small">{{ !house.online.car ? '离线' : house.car ? carText(house.car, house.name) : '暂无状态' }}</p></header>
           <ul>
             <li v-for="z in zones" :key="z.value"><b>{{ z.text }}</b><span class="soft small">{{ checked(z.value) }}</span>
-              <button v-if="session.hands" v-block="session.whySend || (house.online.car ? '' : '小车离线，无法派车')" class="btn" :aria-label="`派小车校准 ${z.text}`" :disabled="car.busy.value" @click="car.run({ type: 'car', zone: z.value })">派车</button>
+              <button v-if="session.hands" v-block="session.whySend || (!house.online.car ? '小车离线，无法派车' : house.sensors[z.value - 1]?.level === 'lost' ? '该分区通信中断，恢复后方可校准' : '')" class="btn" :aria-label="`派小车校准 ${z.text}`" :disabled="car.busy.value" @click="car.run({ type: 'car', zone: z.value })">派车</button>
             </li>
           </ul>
           <SayResult :text="car.text.value" :busy="car.busy.value" :bad="car.bad.value" />

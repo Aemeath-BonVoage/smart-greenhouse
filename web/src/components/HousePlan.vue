@@ -1,7 +1,7 @@
 <!-- 三维场景不可用时的平面示意图：俯视，配色与三维场景一致 -->
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Trouble } from '../lib/devices'
+import { alertOf, type Trouble } from '../lib/devices'
 import { num } from '../lib/format'
 import { wetColor } from '../lib/wet'
 import { wide } from '../lib/wide'
@@ -29,13 +29,13 @@ const carAt = (m: number) => `translate(${x(0) + 14 + m / 48 * (4 * g.value.W - 
       <defs><pattern id="hatch" width="10" height="10" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
         <rect width="10" height="10" fill="#8b8792" /><rect width="4" height="10" fill="#a8a4ae" />
       </pattern></defs>
-      <g v-for="(z, i) in state.zones" :key="i" :class="[bad[i][0]?.tone, { picked: zone === i + 1 }]" @click="$emit('pick', i + 1)">
+      <g v-for="(z, i) in state.zones" :key="i" :class="[alertOf(bad[i])?.tone, { picked: zone === i + 1 }]" @click="$emit('pick', i + 1)">
         <rect class="slab" :x="x(i)" :y="g.top" :width="g.W" :height="g.H" rx="18" :fill="z.lost ? 'url(#hatch)' : wetColor(z.RHfix, limit)" />
         <template v-for="y in beds" :key="y">
           <rect :x="x(i) + g.rim" :y="y" :width="g.W - 2 * g.rim" :height="g.bed" rx="11" fill="#fff" />
           <circle v-for="(p, k) in plants" :key="k" :cx="x(i) + p.x" :cy="y + p.y" r="6" :fill="p.red ? '#96566b' : '#7fae4d'" />
         </template>
-        <text :x="x(i) + g.W / 2" :y="g.top - (wide ? 10 : 26)">{{ names[i] }}<tspan v-if="!wide" :x="x(i) + g.W / 2" dy="16">{{ bad[i][0]?.text ?? `${num(z.RHfix, 1)} %RH` }}</tspan><template v-else>　{{ bad[i][0]?.text ?? `${num(z.RHfix, 1)} %RH` }}</template></text>
+        <text :x="x(i) + g.W / 2" :y="g.top - (wide ? 10 : 26)">{{ names[i] }}<tspan v-if="!wide" :x="x(i) + g.W / 2" dy="16">{{ alertOf(bad[i])?.text ?? `${num(z.RHfix, 1)} %RH` }}</tspan><template v-else>　{{ alertOf(bad[i])?.text ?? `${num(z.RHfix, 1)} %RH` }}</template></text>
       </g>
       <g v-if="car" class="car" :style="{ transform: carAt(car.x) }">
         <rect x="-15" y="-10" width="30" height="20" rx="6" fill="#2a2430" /><rect x="-11" y="-7" width="18" height="14" rx="4" fill="#fff" /><circle cx="11" cy="0" r="3" fill="#e6ba6c" />

@@ -40,11 +40,11 @@ export const BOOT: Record<BootReason, string> = {
 
 export function eventText(e: HouseEvent, name: Named): { title: string; detail: string } {
   switch (e.type) {
-    case 'doubt': return { title: `${name(e.zone)}湿度读数突变`, detail: `读数偏${e.jump > 0 ? '高' : '低'} ${fmt.RH(Math.abs(e.jump))}，已派小车现场校准` }
-    case 'check': return { title: `${name(e.zone)}校准完成`, detail: `湿度${more(e.rh, 1, '%RH')}，CO₂ ${more(e.co2, 0, 'ppm')}` }
+    case 'doubt': return { title: `${name(e.zone)}湿度读数突变`, detail: `读数突${e.jump > 0 ? '增' : '降'} ${fmt.RH(Math.abs(e.jump))}，随后派小车现场校准` }
+    case 'check': return { title: `${name(e.zone)}校准完成`, detail: `湿度读数${more(e.rh, 1, '%RH')}，CO₂ 读数${more(e.co2, 0, 'ppm')}` }
     case 'late': return { title: `${name(e.zone)}校准未完成`, detail: '小车 40 分钟内未返回测量结果，15 分钟后重新派车' }
     case 'lost': return { title: `${name(e.zone)}传感器通信中断`, detail: '连续 3 次读取失败' }
-    case 'found': return { title: `${name(e.zone)}传感器通信恢复`, detail: '已恢复正常采集' }
+    case 'found': return { title: `${name(e.zone)}传感器通信恢复`, detail: '已恢复采集，随后派小车现场校准' }
     case 'boot': return { title: '控制器重启', detail: BOOT[e.reason] ?? String(e.reason) }
     case 'update': return e.ok ? { title: '控制器升级完成', detail: e.version ? `当前版本 ${e.version}` : '已更新至新版本' } : { title: '控制器升级失败', detail: e.why ?? '仍使用原版本' }
     default: return { title: '控制器消息', detail: '当前客户端版本不支持显示该消息' }                      // 控制器版本高于客户端

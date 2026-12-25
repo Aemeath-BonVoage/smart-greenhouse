@@ -41,9 +41,9 @@ test('包含大棚资料、报警阈值与控制器信息', () => {
   expect(d.info.version).toMatch(/^\d+\.\d+/)
 })
 
-test('包含仿真控制台的四种扰动', () => {
-  expect(d.acts.map(a => a.type).sort()).toEqual(['door', 'jump', 'mute', 'splash'])
+test('包含仿真控制台的全部操作', () => {
+  expect(d.acts.map(a => a.type).sort()).toEqual(['door', 'jump', 'mute', 'splash', 'swap'])
   const missing = new DemoSource(new Recording(d)).film.acts.filter(a => !d.events.some(e =>
-    'zone' in e && e.zone === a.zone && e.type === (a.type === 'mute' ? 'lost' : 'doubt') && e.t >= a.from && e.t <= a.from + 30))
+    'zone' in e && e.zone === a.zone && e.type === (a.type === 'mute' || a.type === 'swap' ? 'lost' : 'doubt') && e.t >= a.from && e.t <= a.from + 30))
   expect(missing).toEqual([])
 })

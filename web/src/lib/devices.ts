@@ -17,16 +17,19 @@ export const openText = (d: Device, u: number) => (ON_OFF.has(d) ? (u >= 0.5 ? '
 /** 正在运行的设备 */
 export const running = (z: ZoneState) => DEVICES.flatMap((d, i) => (isOn(z.u[i]) ? [{ d, text: ON_OFF.has(d) ? NAME[d] : `${NAME[d]} ${fmt.open(z.u[i])}` }] : []))
 
-/** 分区的异常状态。tone：bad 严重，mild 一般，lost 通信中断 */
-export interface Trouble { icon: IconName; text: string; tone: 'bad' | 'mild' | 'lost' }
+/** 分区的异常状态。tone：bad 严重，mild 一般，lost 通信中断，note 提示（不影响数值显示） */
+export interface Trouble { icon: IconName; text: string; tone: 'bad' | 'mild' | 'lost' | 'note' }
+const ORDER = { lost: 0, bad: 0, mild: 1, note: 2 }
 
 /** 分区当前的异常，按严重程度排序。alarms 为未恢复的报警 */
 export function troubles(z: ZoneState, zone: number, alarms: Alarm[]): Trouble[] {
   if (z.lost) return [{ icon: 'lost', text: '通信中断', tone: 'lost' }]                          // 通信中断时数据已过期，不再判断其他异常
   const list: Trouble[] = z.guard ? [{ icon: 'guard', text: '保护中', tone: 'bad' }] : []
   for (const a of alarms) {
-    if (a.zone === zone && a.end === null && a.kind !== 'lost' && a.kind !== 'guard') list.push({ icon: ALARMS[a.kind].icon, text: ALARMS[a.kind].name, tone: a.level ? 'bad' : 'mild' })
+    if (a.zone === zone && a.end === null && a.kind !== 'lost' && a.kind !== 'guard') list.push({ icon: ALARMS[a.kind].icon, text: a.kind === 'bias' ? `已校正 ${fmt.RH(Math.abs(z.RH - z.RHfix))}` : ALARMS[a.kind].name, tone: a.level ? 'bad' : 'note' })
   }
   if (z.doubt) list.push({ icon: 'doubt', text: '待校准', tone: 'mild' })
-  return list.sort((a, b) => Number(a.tone === 'mild') - Number(b.tone === 'mild'))
+  return list.sort((a, b) => ORDER[a.tone] - ORDER[b.tone])
 }
+/** 需要代替湿度显示的异常 */
+export const alertOf = (list?: Trouble[]) => list?.find(b => b.tone !== 'note')
