@@ -209,8 +209,9 @@ class Page:
                 if n < 126 or at > 2:
                     if len(self.buf) >= at + n:
                         kind, body, self.buf = self.buf[0] & 15, self.buf[at:at + n], self.buf[at + n:]
-                        if kind != 9:                                    # 9 为 Ping 帧
-                            return json.loads(body) if kind == 1 else struct.unpack('>H', body[:2])[0]
+                        m = json.loads(body) if kind == 1 else struct.unpack('>H', body[:2])[0]
+                        if m != dict(topic='beat'):                      # 忽略心跳
+                            return m
                         continue
             self.more()
 
@@ -381,11 +382,11 @@ def test_robot(rig):
     for t in range(20000, 20040):
         rig.send('state', state(t, RH=93, RHfix=93))
     until(lambda: rig.robot.got)
-    assert rig.robot.got == ['【1 号大棚】1 区湿度 93%，高于阈值 90% 已持续 30 分钟（1月6日 21:50）']
+    assert rig.robot.got == ['【智慧大棚】1 号大棚：1 区湿度 93%，高于阈值 90% 已持续 30 分钟（1月6日 21:50）']
     for t in range(20040, 20050):
         rig.send('state', state(t))
     until(lambda: len(rig.robot.got) == 2)
-    assert rig.robot.got[1] == '【1 号大棚】1 区湿度已恢复正常，当前 84.9%（1月6日 22:05）'
+    assert rig.robot.got[1] == '【智慧大棚】1 号大棚：1 区湿度已恢复正常，当前 84.9%（1月6日 22:05）'
     assert 'secret' not in rig.log() and 'secret' not in json.dumps(rig.get('commands'))
 
 

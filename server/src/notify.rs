@@ -11,6 +11,13 @@ use ureq::{Agent, Error};
 const GATHER: Duration = Duration::from_secs(4); // 合并发送的时间窗口：群机器人每分钟最多接收 20 条
 const AGAIN: [u64; 2] = [5, 20]; // 发送失败后的重试间隔，s
 const LONG: usize = 1800; // 单条消息的长度上限，字节；企业微信限制为 2048 字节
+/// 钉钉和飞书机器人按关键词校验消息内容。关键词固定，修改大棚名称后不影响推送
+pub const KEYWORD: &str = "智慧大棚";
+
+/// 消息内容附加关键词与大棚名称
+pub fn titled(house: &str, text: &str) -> String {
+    format!("【{KEYWORD}】{house}：{text}")
+}
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -168,7 +175,7 @@ fn post(agent: &Agent, r: &Robot, text: &str) -> Result<(), String> {
     match (r.to, reply[code].as_i64()) {
         (_, Some(0)) => Ok(()),
         (To::Wecom, Some(93000)) | (To::Dingtalk, Some(300_001 | 300_005)) | (To::Feishu, Some(19001)) => Err(format!("{name}机器人不存在或地址有误，请重新复制地址")),
-        (To::Dingtalk, Some(310_000)) | (To::Feishu, Some(19021 | 19022 | 19024)) => Err(format!("{name}机器人安全校验未通过，请将“自定义关键词”设为大棚名称")),
+        (To::Dingtalk, Some(310_000)) | (To::Feishu, Some(19021 | 19022 | 19024)) => Err(format!("{name}机器人安全校验未通过，请将“自定义关键词”设为“{KEYWORD}”")),
         (To::Wecom, Some(45009)) | (To::Dingtalk, Some(130_101)) | (To::Feishu, Some(11232)) => Err(format!("推送过于频繁，{name}已限流，请稍后重试")),
         (_, Some(n)) => Err(format!("{name}拒绝接收：{}（{n}）", reply[why].as_str().unwrap_or("未说明原因").chars().take(200).collect::<String>())),
         (_, None) => Err(format!("{name}返回异常（HTTP {}），请检查地址", got.status().as_u16())),

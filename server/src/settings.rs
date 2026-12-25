@@ -86,7 +86,7 @@ impl Settings {
         Ok(new)
     }
 
-    /// 湿度报警阈值，用于日报统计超限分钟数
+    /// 湿度报警阈值，用于历史曲线和日报统计超限分钟数
     pub fn wet(&self) -> Option<f64> {
         self.alarms[&Kind::Wet].limit
     }

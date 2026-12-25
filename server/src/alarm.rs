@@ -2,7 +2,7 @@
 use crate::message::{State, Zone};
 use crate::settings::Settings;
 use crate::store::Store;
-use crate::{Reply, date, log, no};
+use crate::{Reply, date, log, no, notify};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -131,10 +131,11 @@ pub struct Alarm {
     pub seen: Option<String>,
 }
 
-/// 新触发或新恢复的报警及当时的数值；安全保护的数值为温度
+/// 新触发、新恢复或极值更新的报警及当时的数值；安全保护的数值为温度
 pub struct News {
     pub alarm: Alarm,
     value: f64,
+    pub worse: bool, // 仅极值更新，不发送至群机器人
 }
 
 /// 单个分区单类报警的判定状态
@@ -155,7 +156,7 @@ impl Watch {
         Watch(open.into_iter().map(|a| ((a.kind, a.zone), Track { open: Some(a.id), worst: a.worst.unwrap_or_default(), ..Track::default() })).collect())
     }
 
-    /// 处理一分钟的数据，返回新触发和新恢复的报警
+    /// 处理一分钟的数据，返回新触发、新恢复和极值更新的报警
     pub fn minute(&mut self, store: &Store, house: &str, m: &State, rules: &Rules, online: bool) -> Vec<News> {
         let mut news = vec![];
         for (&kind, rule) in rules.iter().filter(|(_, r)| r.on) {
@@ -181,13 +182,14 @@ impl Watch {
         k.last = t;
         let over = at.0.over(rule.limit, v);
         let done = if let Some(id) = k.open {
-            if rule.limit.is_some() && over > at.0.over(rule.limit, k.worst) {
-                k.worst = v;
-                store.worse(id, v).unwrap_or_else(|e| log!("报警写入失败：{e}"));
-            }
+            let worse = rule.limit.is_some() && over > at.0.over(rule.limit, k.worst);
             if over > -at.0.range().map_or(0.0, |r| r.2) {
                 k.since = None;
-                return None;
+                if !worse {
+                    return None;
+                }
+                k.worst = v;
+                return store.worse(id, v).inspect_err(|e| log!("报警写入失败：{e}")).ok().map(|alarm| News { alarm, value: v, worse });
             }
             if t - *k.since.get_or_insert(t) < STEADY {
                 return None;
@@ -208,7 +210,7 @@ impl Watch {
             k.since = None;
             store.add_alarm(house, at, t, rule.limit.map(|_| k.worst), rule.limit).inspect(|a| k.open = Some(a.id))
         };
-        done.inspect_err(|e| log!("报警写入失败：{e}")).ok().map(|alarm| News { alarm, value: v })
+        done.inspect_err(|e| log!("报警写入失败：{e}")).ok().map(|alarm| News { alarm, value: v, worse: false })
     }
 
     /// 控制器离线达到设定时长时生成报警。t 为最后一次收到 state 的时间
@@ -219,7 +221,7 @@ impl Watch {
         }
         let alarm = store.add_alarm(house, (Offline, 0), t, None, None).inspect_err(|e| log!("报警写入失败：{e}")).ok()?;
         k.open = Some(alarm.id);
-        Some(News { alarm, value: 0.0 })
+        Some(News { alarm, value: 0.0, worse: false })
     }
 
     /// 控制器再次离线，已累计的稳定时长清零
@@ -274,7 +276,7 @@ pub fn say(n: &News, s: &Settings) -> String {
         }
         (_, Some(_)) => format!("{zone}{what}已恢复正常，当前 {v}{unit}"),
     };
-    format!("【{}】{text}（{}）", s.name, date(a.end.unwrap_or(a.t)).format("%-m月%-d日 %H:%M"))
+    notify::titled(&s.name, &format!("{text}（{}）", date(a.end.unwrap_or(a.t)).format("%-m月%-d日 %H:%M")))
 }
 
 /// 最多保留一位小数，整数不带小数点

@@ -142,7 +142,7 @@ async fn rewind_clears_later_data_only_for_simulation() {
         assert_eq!(count().await, if sim { (141, 1, 1) } else { (201, 2, 2) });
         assert_eq!(curve(&r, "/truth/T").await.1.iter().flatten().count(), if sim { 141 } else { 201 });
         assert_eq!(r.get("/api/state").await["state"]["t"], T + 140);
-        assert_eq!((len(&r.get("/api/notes").await), len(&r.get("/api/commands").await)), (2, 2)); // 人工录入的记录保留
+        assert_eq!((len(&r.get("/api/notes").await), len(&r.get("/api/commands").await)), (2, if sim { 1 } else { 2 })); // 农事记录保留
         assert_eq!(r.get(&format!("/api/history?house=2&zone=1&from=0&to={}", T + 999)).await["t"], json!([T + 200])); // 其他大棚不受影响
     }
 }
@@ -157,7 +157,8 @@ async fn history_is_columnar_with_nulls_for_lost_data() {
     });
     r.hear("truth", truth(T));
     r.hear("truth", truth(T + 3)); // 该分钟无控制器数据，仍返回真值
-    let h = r.get(&format!("/api/history?zone=2&from={T}&to={}", T + 3)).await;
+    let h = r.get(&format!("/api/history?zone=2&from={T}&to={}&stats=1", T + 3)).await;
+    assert!(r.get(&format!("/api/history?zone=2&from={T}&to={}", T + 3)).await["stats"].is_null()); // 1.1.0 及以前的客户端无法处理该字段
     let (n, z) = (Value::Null, 0.0);
     let steady = |x: f64| json!([x, x, x, null]);
     assert_eq!(
@@ -168,6 +169,7 @@ async fn history_is_columnar_with_nulls_for_lost_data() {
             "u": [[0.0, 0.25, 0.5, n], steady(0.1), steady(z), steady(0.2), steady(z), steady(z), steady(1.0), steady(z)],
             "out": {"T": steady(-3.2), "RH": steady(78.0), "G": steady(120.0)}, "set": {"T": steady(16.1), "RH": steady(84.0)},
             "truth": {"T": [16.08, n, n, 16.08], "RH": [85.0, n, n, 85.0], "CO2": [780.0, n, n, 780.0], "soil": [75.0, n, n, 75.0]},
+            "stats": {"T": [16.12, 16.12, 16.12], "RH": [84.9, 84.9, 84.9], "CO2": [790.0, 790.0, 790.0], "soil": [75.2, 75.2, 75.2], "wet": 0, "on": [2, 3, 0, 3, 0, 0, 3, 0]},
         })
     );
     for bad in ["zone=0&from=0&to=1", "zone=5&from=0&to=1", "zone=1&from=2&to=1", "zone=1&from=0", "zone=a&from=0&to=1", "zone=1&from=-1&to=1", ""] {
@@ -179,21 +181,70 @@ async fn history_is_columnar_with_nulls_for_lost_data() {
 #[tokio::test]
 async fn long_history_is_averaged() {
     let r = Rig::new().await;
-    r.sql(&format!("WITH n(t) AS (SELECT 0 UNION ALL SELECT t + 1 FROM n WHERE t < 44639) INSERT INTO zone_minute (house, zone, t, temp, heat) SELECT '1', 1, {T} + t, t % 2, 1 FROM n"));
+    r.sql(&format!(
+        "WITH n(t) AS (SELECT 0 UNION ALL SELECT t + 1 FROM n WHERE t < 44639) INSERT INTO zone_minute (house, zone, t, temp, rh_fix, heat, fan)
+         SELECT '1', 1, {T} + t, t % 2, iif(t % 100 = 50, 95, 80), 1, t % 60 = 0 FROM n"
+    ));
     for (span, most) in [(1500, 1500), (1501, 1500), (44640, 1500)] {
         for from in [0, T] {
             if from == 0 && span != 44640 {
                 continue; // from 为 0 表示查询全部数据
             }
-            let h = r.get(&format!("/api/history?zone=1&from={from}&to={}", T + span - 1)).await;
+            let h = r.get(&format!("/api/history?zone=1&from={from}&to={}&stats=1", T + span - 1)).await;
             let n = len(&h["t"]);
             assert!(n <= most && n >= most / 2, "{span} min 返回 {n} 个点");
             assert!(h["u"].as_array().unwrap().iter().all(|c| len(c) == n) && len(&h["truth"]["soil"]) == n);
             if span > 1500 {
                 assert!(h["T"][5].as_f64().unwrap() > 0.4 && h["T"][5].as_f64().unwrap() < 0.6);
             }
+            // 统计不受合并影响
+            let s = &h["stats"];
+            assert!(s["T"][0] == 0.0 && s["T"][2] == 1.0 && s["RH"][0] == 80.0 && s["RH"][2] == 95.0 && s["CO2"].is_null(), "{s}");
+            assert_eq!((&s["wet"], &s["on"]), (&json!((span + 49) / 100), &json!([span, (span + 59) / 60, 0, 0, 0, 0, 0, 0])));
         }
     }
+}
+
+/// 操作记录采用同一时间：连接仿真时为仿真时间，否则为服务器时钟，控制器离线后不停留在最近一次上报的时间
+#[tokio::test]
+async fn records_share_one_clock() {
+    let r = Rig::new().await;
+    r.hear("online/sim", "1");
+    r.run(0, 200, |_| {});
+    r.join("甲", "viewer").await;
+    assert_eq!(r.post("/api/settings", json!({"area": 500})).await.0, 200);
+    let all = r.get("/api/commands").await;
+    assert!(all[0]["command"]["type"] == "settings" && all[1]["command"]["type"] == "member" && all[0]["t"] == T + 200 && all[1]["t"] == T + 200, "{all}");
+
+    r.run(20, 20, |_| {}); // 仿真重新启动，上一次运行的记录均清除
+    assert_eq!(len(&r.get("/api/commands").await), 0);
+
+    r.hear("online/sim", "0");
+    r.hear("online/esp32", "0");
+    assert_eq!(r.post("/api/settings", json!({"area": 600})).await.0, 200);
+    let (t, now) = (r.get("/api/commands").await[0]["t"].as_u64().unwrap() as u32, greenhouse_server::minute_now());
+    assert!(now.abs_diff(t) < 2, "{t} {now}");
+
+    let ahead = now + 3000 - T; // 仿真时间超前时断开连接，操作记录的时间不早于已有数据
+    r.hear("online/sim", "1");
+    r.run(ahead, ahead, |_| {});
+    r.hear("online/sim", "0");
+    assert_eq!(r.post("/api/settings", json!({"area": 700})).await.0, 200);
+    assert_eq!(r.get("/api/commands").await[0]["t"], T + ahead);
+}
+
+/// 同时接入实际大棚与仿真大棚时，成员、固件等公共记录采用服务器时钟，仿真重新启动不影响这些记录
+#[tokio::test]
+async fn shared_records_are_kept_beside_a_real_house() {
+    let r = Rig::new().await;
+    r.hear("online/sim", "1");
+    r.run(0, 200, |_| {});
+    r.from("2", "state", state(T + 200));
+    r.join("甲", "viewer").await;
+    let (t, now) = (r.get("/api/commands?house=2").await[0]["t"].as_u64().unwrap() as u32, greenhouse_server::minute_now());
+    assert!(now.abs_diff(t) < 2, "{t} {now}");
+    r.run(20, 20, |_| {});
+    assert_eq!((len(&r.get("/api/commands?house=2").await), curve(&r, "/T").await.0.len()), (1, 21));
 }
 
 #[tokio::test]

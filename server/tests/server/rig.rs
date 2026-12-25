@@ -195,13 +195,13 @@ pub async fn page(url: &str, r: &Rig, house: &str) -> Line {
     s
 }
 
-/// 下一条消息；连接关闭时返回状态码
+/// 下一条消息，忽略心跳；连接关闭时返回状态码
 pub async fn next(s: &mut Line) -> Value {
     loop {
         match timeout(Duration::from_secs(8), s.next()).await.expect("等待消息超时") {
+            Some(Ok(Message::Text(t))) if t.contains(r#""topic":"beat""#) => {}
             Some(Ok(Message::Text(t))) => return serde_json::from_str(&t).unwrap(),
             Some(Ok(Message::Close(Some(c)))) => return json!(u16::from(c.code)),
-            Some(Ok(Message::Ping(_))) => {}
             other => panic!("{other:?}"),
         }
     }

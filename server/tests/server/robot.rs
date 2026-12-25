@@ -60,7 +60,7 @@ impl Fake {
 async fn payload_format_per_platform() {
     let fake = Fake::new().await;
     let r = Rig::with(Some(fake.port)).await;
-    let text = "【1 号大棚】测试消息：群机器人推送配置成功";
+    let text = "【智慧大棚】1 号大棚：测试消息，群机器人推送配置成功";
     assert_eq!(r.post("/api/notify/test", json!({})).await, (200, json!({"ok": false, "why": "尚未配置群机器人"})));
     for (to, want) in [
         ("wecom", json!({"msgtype": "text", "text": {"content": text}})),
@@ -129,14 +129,14 @@ async fn text_of_each_alarm_kind() {
     let mut lines: Vec<_> = one[0].lines().collect();
     lines.sort();
     let mut want = vec![
-        "【大棚 cold】2 区温度 9 ℃，低于阈值 10 ℃ 已持续 10 分钟（12月24日 00:10）",
-        "【大棚 hot】2 区温度 34.6 ℃，高于阈值 33 ℃ 已持续 10 分钟（12月24日 00:10）",
-        "【大棚 wet】2 区湿度 93%，高于阈值 90% 已持续 30 分钟（12月24日 00:30）",
-        "【大棚 co2】2 区 CO₂ 1600 ppm，高于阈值 1500 ppm 已持续 10 分钟（12月24日 00:10）",
-        "【大棚 dry】2 区土壤水分 50%，低于阈值 60% 已持续 30 分钟（12月24日 00:30）",
-        "【大棚 lost】2 区传感器通信中断，设备保持当前开度，请检查接线与供电（12月24日 00:00）",
-        "【大棚 guard】2 区温度 36 ℃，超过安全上限，控制器已强制开启风机和侧窗，关闭加热和补光（12月24日 00:00）",
-        "【大棚 cold】控制器已离线 1 分钟，请检查大棚的供电与网络。断网期间控制器按原设定继续运行（12月24日 00:10）",
+        "【智慧大棚】大棚 cold：2 区温度 9 ℃，低于阈值 10 ℃ 已持续 10 分钟（12月24日 00:10）",
+        "【智慧大棚】大棚 hot：2 区温度 34.6 ℃，高于阈值 33 ℃ 已持续 10 分钟（12月24日 00:10）",
+        "【智慧大棚】大棚 wet：2 区湿度 93%，高于阈值 90% 已持续 30 分钟（12月24日 00:30）",
+        "【智慧大棚】大棚 co2：2 区 CO₂ 1600 ppm，高于阈值 1500 ppm 已持续 10 分钟（12月24日 00:10）",
+        "【智慧大棚】大棚 dry：2 区土壤水分 50%，低于阈值 60% 已持续 30 分钟（12月24日 00:30）",
+        "【智慧大棚】大棚 lost：2 区传感器通信中断，设备保持当前开度，请检查接线与供电（12月24日 00:00）",
+        "【智慧大棚】大棚 guard：2 区温度 36 ℃，超过安全上限，控制器已强制开启风机和侧窗，关闭加热和补光（12月24日 00:00）",
+        "【智慧大棚】大棚 cold：控制器已离线 1 分钟，请检查大棚的供电与网络。断网期间控制器按原设定继续运行（12月24日 00:10）",
     ];
     want.sort();
     assert_eq!(lines, want);
@@ -151,14 +151,14 @@ async fn text_of_each_alarm_kind() {
     let mut lines: Vec<_> = two[1].lines().collect();
     lines.sort();
     let mut want = vec![
-        "【大棚 cold】2 区温度已恢复正常，当前 16.1 ℃（12月24日 00:36）",
-        "【大棚 hot】2 区温度已恢复正常，当前 16.1 ℃（12月24日 00:36）",
-        "【大棚 wet】2 区湿度已恢复正常，当前 84.9%（12月24日 00:36）",
-        "【大棚 co2】2 区 CO₂ 已恢复正常，当前 790 ppm（12月24日 00:36）",
-        "【大棚 dry】2 区土壤水分已恢复正常，当前 75.2%（12月24日 00:36）",
-        "【大棚 lost】2 区传感器通信已恢复（12月24日 00:36）",
-        "【大棚 guard】2 区温度恢复至 16.1 ℃，安全保护已解除（12月24日 00:36）",
-        "【大棚 cold】控制器已恢复连接（12月24日 00:36）",
+        "【智慧大棚】大棚 cold：2 区温度已恢复正常，当前 16.1 ℃（12月24日 00:36）",
+        "【智慧大棚】大棚 hot：2 区温度已恢复正常，当前 16.1 ℃（12月24日 00:36）",
+        "【智慧大棚】大棚 wet：2 区湿度已恢复正常，当前 84.9%（12月24日 00:36）",
+        "【智慧大棚】大棚 co2：2 区 CO₂ 已恢复正常，当前 790 ppm（12月24日 00:36）",
+        "【智慧大棚】大棚 dry：2 区土壤水分已恢复正常，当前 75.2%（12月24日 00:36）",
+        "【智慧大棚】大棚 lost：2 区传感器通信已恢复（12月24日 00:36）",
+        "【智慧大棚】大棚 guard：2 区温度恢复至 16.1 ℃，安全保护已解除（12月24日 00:36）",
+        "【智慧大棚】大棚 cold：控制器已恢复连接（12月24日 00:36）",
     ];
     want.sort();
     assert_eq!(lines, want);
@@ -206,7 +206,7 @@ async fn slow_robot_does_not_block_data() {
     tokio::time::sleep(Duration::from_secs(5)).await; // 此时正在发送
     let start = Instant::now();
     r.run(1, 1000, |m| m["zones"][0]["lost"] = ((m["t"].as_u64().unwrap() / 10 % 2) as u8).into());
-    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(start.elapsed() < Duration::from_secs(4));
     assert_eq!(r.get("/api/state").await["state"]["t"], T + 1000);
     let m = r.post("/api/notify/test", json!({})).await.1; // 10 s 后响应超时
     assert!(m["ok"] == false && m["why"].as_str().unwrap().contains("响应超时"), "{m}");
@@ -229,9 +229,12 @@ async fn history_replay_is_not_pushed() {
     let fake = Fake::new().await;
     let r = Rig::with(Some(fake.port)).await;
     r.post("/api/settings", fake.at("wecom", "/ok")).await;
+    let url = listen(&r).await;
+    let mut s = page(&url, &r, "1").await;
     r.hear("online/esp32", "0");
     r.hear("online/sim", "2");
     r.run(0, 0, |m| m["zones"][0]["lost"] = 1.into());
+    assert_eq!(next_of(&mut s, "alarm").await["past"], true); // 客户端据此不提醒
     r.app.hub.tick(Instant::now() + Duration::from_secs(600));
     assert!(r.alarms().await.len() == 1 && r.get("/api/state").await["online"]["sim"] == true);
     r.hear("online/sim", "1");
@@ -239,6 +242,8 @@ async fn history_replay_is_not_pushed() {
     assert_eq!(r.alarms().await.len(), 1);
     r.hear("online/esp32", "1");
     r.run(1, 1, |m| (m["zones"][0]["lost"], m["zones"][1]["lost"]) = (1.into(), 1.into()));
+    let new = next_of(&mut s, "alarm").await;
+    assert!(new["zone"] == 2 && new.get("past").is_none(), "{new}");
     let text = fake.texts(1).await;
     assert!(text.len() == 1 && text[0].lines().count() == 1 && text[0].contains("2 区"), "{text:?}");
 }

@@ -125,10 +125,11 @@ impl Hub {
             }
             self.welcome(&mut houses, id)?;
         }
+        let sims = all_sims(&houses);
         let Some(h) = houses.iter_mut().find(|h| h.id == id) else { return Ok(false) };
         match (topic, state) {
             // 连接断开前已处理但未确认的消息会重发，不得判定为时间回退
-            ("state", Some(m)) if !again || h.last.is_none_or(|last| m.t > last) => self.state(h, &m, text)?,
+            ("state", Some(m)) if !again || h.last.is_none_or(|last| m.t > last) => self.state(h, &m, text, sims)?,
             (_, Some(m)) => self.store.save_state(id, &m, None)?,
             ("truth", _) => {
                 let m = message::truth(text)?;
@@ -175,6 +176,7 @@ impl Hub {
         let settings = Settings::load(id, "{}");
         self.store.add_house(id, &json!(settings).to_string())?;
         log!("接入新大棚：{id}");
+        self.live.send("house", id, &json!({"id": id}).to_string(), true);
         let (online, heard) = (Online::default(), Instant::now());
         houses.push(House {
             id: id.into(),
@@ -193,14 +195,14 @@ impl Hub {
         Ok(())
     }
 
-    fn state(&self, h: &mut House, m: &State, text: &str) -> Result<(), Box<dyn Error>> {
+    fn state(&self, h: &mut House, m: &State, text: &str, sims: bool) -> Result<(), Box<dyn Error>> {
         h.heard = Instant::now();
         if std::mem::take(&mut h.silent) {
             self.online(h, Online { esp32: true, ..h.online });
         }
         if h.online.sim && h.last.is_some_and(|last| m.t + BACK <= last) {
             log!("大棚 {} 的仿真已重新启动，清除上一次运行的数据", h.id);
-            self.store.rewind(&h.id, m.t)?;
+            self.store.rewind(&h.id, m.t, sims)?;
             h.watch = Watch::new(self.store.open_alarms(&h.id)?);
         }
         let saved = self.store.save_state(&h.id, m, Some(text));
@@ -278,10 +280,18 @@ impl Hub {
         }
     }
 
-    /// 推送报警的触发与恢复；提示级报警和历史回放期间的报警不发送至群机器人
+    /// 推送报警的触发、恢复与极值更新，其中极值更新仅推送给正在查看该大棚的客户端。提示级报警、极值更新和历史回放期间的报警不发送至群机器人；
+    /// 极值更新附加 worse 标记，回放期间的附加 past 标记，客户端均不提醒
     fn announce(&self, h: &House, n: &News) {
-        self.show(&n.alarm);
-        if n.alarm.level > 0 && !h.old {
+        let mut data = json!(n.alarm);
+        if h.old {
+            data["past"] = true.into();
+        }
+        if n.worse {
+            data["worse"] = true.into();
+        }
+        self.live.send("alarm", &h.id, &data.to_string(), !n.worse);
+        if n.alarm.level > 0 && !n.worse && !h.old {
             self.notify.say(&h.settings.notify, say(n, &h.settings));
         }
     }
@@ -351,12 +361,11 @@ impl Hub {
             self.show(&a);
         }
         self.live.push("settings", id, &new.open().to_string());
-        let t = h.last;
         drop(houses);
         if let Some(robot) = patch.get_mut("notify").and_then(Value::as_object_mut) {
             robot.remove("url"); // 操作记录对所有用户可见，不得包含机器人地址
         }
-        self.record(id, t, who, "settings", patch)?;
+        self.record(id, who, "settings", patch)?;
         Ok(new)
     }
 
@@ -376,7 +385,8 @@ impl Hub {
         self.store.drop_house(id)?;
         houses.retain(|h| h.id != id);
         drop(houses);
-        self.record("", None, who, "house", json!({"do": "remove", "id": id, "name": name}))
+        self.live.send("house", id, &json!({"id": id, "gone": true}).to_string(), true);
+        self.record("", who, "house", json!({"do": "remove", "id": id, "name": name}))
     }
 
     /// 将报警标记为已处理；n 为 None 时标记全部
@@ -407,15 +417,17 @@ impl Hub {
         if self.store.give_up(n, why)? { self.tell(id, n) } else { Ok(()) }
     }
 
-    /// 记录设置、成员、固件等变更。成员、固件和删除大棚的记录不属于具体大棚，id 为空，在所有大棚中可见
-    pub fn record(&self, id: &str, t: Option<u32>, who: &str, kind: &str, mut what: Value) -> Reply<()> {
+    /// 记录设置、成员、固件等变更。成员、固件和删除大棚的记录不属于具体大棚，id 为空，在所有大棚中可见；
+    /// 全部大棚均连接仿真时，其时间取仿真时间，与其他记录保持同一顺序
+    pub fn record(&self, id: &str, who: &str, kind: &str, mut what: Value) -> Reply<()> {
         what["type"] = kind.into();
-        let n = self.store.add_command(id, t, who, &what, Some(true))?;
-        if !id.is_empty() {
-            return self.tell(id, n);
-        }
-        let all: Vec<_> = self.houses().iter().map(|h| h.id.clone()).collect();
-        all.iter().try_for_each(|id| self.tell(id, n))
+        let houses = self.houses();
+        let base = if id.is_empty() { houses.first().filter(|_| all_sims(&houses)) } else { houses.iter().find(|h| h.id == id) };
+        let t = base.map_or_else(minute_now, clock);
+        let see: Vec<_> = houses.iter().filter(|h| id.is_empty() || h.id == id).map(|h| h.id.clone()).collect();
+        drop(houses);
+        let n = self.store.add_command(id, Some(t), who, &what, Some(true))?;
+        see.iter().try_for_each(|id| self.tell(id, n))
     }
 
     fn tell(&self, id: &str, n: i64) -> Reply<()> {
@@ -427,6 +439,17 @@ impl Hub {
 }
 
 const NONE: Refuse = Refuse(404, Cow::Borrowed("尚未接入大棚"));
+
+/// 全部大棚均连接仿真，未接入实际大棚
+fn all_sims(houses: &[House]) -> bool {
+    houses.iter().all(|h| h.online.sim)
+}
+
+/// 大棚的当前时间：连接仿真时为仿真时间，否则取服务器时钟。仿真断开后其时间可能超前，取较晚者，避免操作记录的次序颠倒
+fn clock(h: &House) -> u32 {
+    let now = minute_now();
+    h.last.map_or(now, |t| if h.online.sim { t } else { t.max(now) })
+}
 
 fn or_null(x: &Option<String>) -> String {
     x.clone().unwrap_or("null".into())

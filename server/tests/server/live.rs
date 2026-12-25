@@ -52,8 +52,9 @@ async fn client_waits_for_first_house() {
     r.from("7", "state", state(T));
     r.from("8", "state", state(T));
     r.from("7", "state", state(T + 1));
-    assert_eq!(next(&mut s).await["house"], "7");
-    assert_eq!(next(&mut s).await["data"]["t"], T + 1);
+    let got = [next(&mut s).await, next(&mut s).await, next(&mut s).await, next(&mut s).await];
+    assert_eq!((&got[0], &got[2]), (&json!({"topic": "house", "house": "7", "data": {"id": "7"}}), &json!({"topic": "house", "house": "8", "data": {"id": "8"}})));
+    assert_eq!((&got[1]["house"], &got[1]["data"]["t"], &got[3]["house"], &got[3]["data"]["t"]), (&json!("7"), &json!(T), &json!("7"), &json!(T + 1)));
 }
 
 #[tokio::test]
@@ -72,6 +73,10 @@ async fn every_topic_is_pushed() {
     r.hear("online/car", "1"); // 状态未变化，不推送
     r.hear("online/car", "0");
     assert_eq!(next(&mut s).await, json!({"topic": "online", "house": "1", "data": {"esp32": true, "car": false, "sim": true}}));
+    let n = r.post("/api/notes", json!({"zone": 1, "kind": "water", "t": T})).await.1;
+    assert_eq!(next(&mut s).await, json!({"topic": "note", "house": "1", "data": n}));
+    r.delete(&format!("/api/notes/{}", n["id"])).await;
+    assert_eq!(next(&mut s).await["data"], json!({"id": n["id"], "gone": true}));
     let now = r.get("/api/state").await;
     assert_eq!(now, json!({"state": state(T), "car": car, "online": {"esp32": true, "car": false, "sim": true}, "info": info, "alarms": []}));
 }

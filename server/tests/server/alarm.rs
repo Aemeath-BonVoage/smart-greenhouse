@@ -406,6 +406,28 @@ async fn start_end_and_acknowledgement_are_each_pushed_once() {
     assert_eq!(next(&mut s).await["topic"], "info");
 }
 
+/// 未恢复的报警数值继续恶化时向网页推送，数值回落时不推送
+#[tokio::test]
+async fn worsening_is_pushed() {
+    let r = Rig::new().await;
+    let url = listen(&r).await;
+    r.app.hub.receive("2", "state", state(T).to_string().as_bytes(), false);
+    let (mut s, mut other) = (page(&url, &r, "1").await, page(&url, &r, "2").await);
+    r.run(0, 30, wet); // 93 %RH，第 30 min 触发
+    let first = next_of(&mut s, "alarm").await;
+    r.run(31, 31, |m| humid(m, 95.5));
+    r.run(32, 32, |m| humid(m, 94.0));
+    r.run(33, 33, |m| humid(m, 96.0));
+    let (a, b) = (next_of(&mut s, "alarm").await, next_of(&mut s, "alarm").await);
+    assert!(a["id"] == first["id"] && a["end"].is_null() && b["id"] == first["id"], "{a} {b}");
+    assert_eq!((&first["worst"], &a["worst"], &b["worst"]), (&json!(93.0), &json!(95.5), &json!(96.0)));
+    assert!(first["worse"].is_null() && a["worse"] == true && b["worse"] == true);
+    assert_eq!(r.alarms().await[0]["worst"], 96.0);
+    r.run(34, 40, |_| {}); // 正在查看其他大棚的客户端仅收到触发与恢复
+    let all = [next_of(&mut other, "alarm").await, next_of(&mut other, "alarm").await];
+    assert!(all[0]["worst"] == 93.0 && all[0]["end"].is_null() && all[1]["end"].is_number(), "{all:?}");
+}
+
 #[tokio::test]
 async fn simulation_restart_rewinds_alarms() {
     let r = Rig::new().await;

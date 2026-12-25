@@ -4,7 +4,7 @@ use crate::command::{self, Command, Sim};
 use crate::hub::Hub;
 use crate::mqtt::Publish;
 use crate::store::{Firmware, Note, NoteKind, Store};
-use crate::{BROKEN, Refuse, Reply, export, firmware, log, message, no};
+use crate::{BROKEN, Refuse, Reply, export, firmware, log, message, no, notify};
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
 use axum::extract::ws::WebSocketUpgrade;
@@ -278,7 +278,7 @@ async fn add_member(State(app): On, Owner(me): Owner, body: Got) -> Reply<Status
     let who: Who = read(body)?;
     secret(move || {
         let name = app.auth.add(&who.name, &who.password, who.role)?;
-        app.hub.record("", None, &me.name, "member", json!({"do": "add", "name": name, "role": who.role}))?;
+        app.hub.record("", &me.name, "member", json!({"do": "add", "name": name, "role": who.role}))?;
         Ok(DONE)
     })
     .await
@@ -303,7 +303,7 @@ async fn edit_member(State(app): On, Owner(me): Owner, name: Name, body: Got) ->
         app.hub.live.check();
         // 操作记录不含密码
         let what = if let Some(role) = e.role { json!({"do": "role", "name": name, "role": role}) } else { json!({"do": "password", "name": name}) };
-        app.hub.record("", None, &me.name, "member", what)?;
+        app.hub.record("", &me.name, "member", what)?;
         Ok(DONE)
     })
     .await
@@ -316,7 +316,7 @@ async fn drop_member(State(app): On, Owner(me): Owner, name: Name) -> Reply<Stat
     }
     app.auth.remove(&name)?;
     app.hub.live.check();
-    app.hub.record("", None, &me.name, "member", json!({"do": "remove", "name": name}))?;
+    app.hub.record("", &me.name, "member", json!({"do": "remove", "name": name}))?;
     Ok(DONE)
 }
 
@@ -339,22 +339,34 @@ struct Curve {
     zone: u32,
     from: u32,
     to: u32,
+    #[serde(default)]
+    stats: u8, // 为 1 时返回统计值。1.1.0 及以前的客户端不请求，也无法处理该字段
 }
 
 async fn history(State(app): On, _: User, At(house): At, q: Result<Query<Curve>, QueryRejection>) -> Reply<Json<Value>> {
-    let Query(Curve { zone, from, to }) = q.map_err(|_| UNREADABLE)?;
+    let Query(Curve { zone, from, to, stats }) = q.map_err(|_| UNREADABLE)?;
     if !(1..=4).contains(&zone) {
         return no(400, "区号须为 1～4");
     }
     if to < from {
         return no(400, "结束时间不能早于开始时间");
     }
-    aside(move || Ok(app.store.history(&house, zone, from, to)?)).await.map(Json)
+    let wet = wet_limit(&app, &house);
+    let mut data = aside(move || Ok(app.store.history(&house, zone, from, to, wet)?)).await?;
+    if stats == 0 && let Some(all) = data.as_object_mut() {
+        all.remove("stats");
+    }
+    Ok(Json(data))
+}
+
+/// 湿度报警阈值，用于统计超限时长
+fn wet_limit(app: &App, house: &str) -> f64 {
+    app.hub.settings(house).ok().and_then(|s| s.wet()).unwrap_or(90.0)
 }
 
 async fn days(State(app): On, _: User, At(house): At, q: Result<Query<Span>, QueryRejection>) -> Reply<Json<Vec<Value>>> {
     let (from, to) = span(q, 1)?;
-    let wet = app.hub.settings(&house).ok().and_then(|s| s.wet()).unwrap_or(90.0);
+    let wet = wet_limit(&app, &house);
     aside(move || Ok(app.store.days(&house, from, to, wet)?)).await.map(Json)
 }
 
@@ -398,7 +410,7 @@ async fn change(State(app): On, Owner(me): Owner, At(house): At, body: Got) -> R
 
 async fn test_robot(State(app): On, _: Owner, At(house): At) -> Reply<Json<Value>> {
     let s = app.hub.settings(&house)?;
-    let text = format!("【{}】测试消息：群机器人推送配置成功", s.name);
+    let text = notify::titled(&s.name, "测试消息，群机器人推送配置成功");
     let why = aside(move || Ok(app.hub.notify.test(&s.notify, &text).err())).await?;
     Ok(Json(json!({"ok": why.is_none(), "why": why})))
 }
@@ -437,6 +449,7 @@ async fn add_note(State(app): On, Worker(me): Worker, At(house): At, body: Got) 
     }
     let mut n = Note { id: 0, t, zone, kind, text: text.into(), who: me.name };
     n.id = app.store.add_note(&house, &n)?;
+    app.hub.live.push("note", &house, &json!(n).to_string());
     Ok(Json(n))
 }
 
@@ -447,6 +460,7 @@ async fn drop_note(State(app): On, Worker(me): Worker, At(house): At, id: Id) ->
         return no(403, "只能删除本人添加的记录");
     }
     app.store.drop_note(id)?;
+    app.hub.live.push("note", &house, &json!({"id": id, "gone": true}).to_string());
     Ok(DONE)
 }
 
@@ -502,7 +516,7 @@ async fn upload(State(app): On, Owner(me): Owner, body: Got) -> Reply<Json<Firmw
     let body = body.map_err(|e| if e.status() == StatusCode::PAYLOAD_TOO_LARGE { Refuse(413, "固件大小不能超过 2 MB".into()) } else { UNREADABLE })?;
     aside(move || {
         let f = firmware::save(&app.store, &body, &me.name)?;
-        app.hub.record("", None, &me.name, "firmware", json!({"version": f.version, "size": f.size}))?;
+        app.hub.record("", &me.name, "firmware", json!({"version": f.version, "size": f.size}))?;
         Ok(Json(f))
     })
     .await

@@ -1,6 +1,5 @@
 //! WebSocket 实时推送。连接后须先提交令牌，通过后才推送数据；令牌不放在 URL 中，避免写入日志
 use crate::auth::Auth;
-use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
 use serde::Deserialize;
 use std::time::Duration;
@@ -8,7 +7,7 @@ use tokio::sync::broadcast::{Sender, channel};
 use tokio::time::{Instant, interval_at, timeout};
 
 const WAIT: Duration = Duration::from_secs(5); // 等待令牌和发送单条消息的超时时间
-const BEAT: Duration = Duration::from_secs(30); // 心跳周期，检查连接状态与令牌有效性
+const BEAT: Duration = Duration::from_secs(15); // 心跳周期，同时检查令牌有效性。客户端长时间未收到任何消息时，判定连接已失效并重连
 const WAITING: usize = 4096; // 单个连接的积压上限，条；超出时断开，由客户端重连
 
 #[derive(Clone)]
@@ -42,8 +41,13 @@ fn ask(m: &Message) -> Ask {
 impl Live {
     /// 推送消息，data 为 JSON 文本。写入队列后立即返回，不受客户端网络速度影响。报警推送至所有连接，不区分当前大棚
     pub fn push(&self, topic: &str, house: &str, data: &str) {
+        self.send(topic, house, data, topic == "alarm");
+    }
+
+    /// everyone 为 true 时推送至所有连接，否则仅推送给正在查看该大棚的客户端
+    pub fn send(&self, topic: &str, house: &str, data: &str, everyone: bool) {
         let text = format!(r#"{{"topic":"{topic}","house":"{house}","data":{data}}}"#).into();
-        let _ = self.0.send(News::Text { house: house.into(), everyone: topic == "alarm", text }); // 无客户端连接时返回错误，可忽略
+        let _ = self.0.send(News::Text { house: house.into(), everyone, text }); // 无客户端连接时返回错误，可忽略
     }
 
     pub fn check(&self) {
@@ -82,7 +86,7 @@ impl Live {
                     },
                     _ = beat.tick() => match auth.who(&hello.token) {
                         Ok(None) => return refuse(s).await,
-                        _ => break Message::Ping(Bytes::new()),
+                        _ => break Message::text(r#"{"topic":"beat"}"#),
                     },
                 }
             };

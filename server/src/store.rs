@@ -18,7 +18,9 @@ const STEPS: [&str; 1] = [include_str!("schema.sql")];
 
 pub const POINTS: u32 = 1500; // 单次查询曲线返回的点数上限
 const SENSE: &str = "temp, rh, co2, soil, rh_fix, co2_fix";
+const RH_FIX: usize = 4; // rh_fix 在 SENSE 中的序号
 const DEVICES: &str = "heat, fan, side_window, gas, shade, mist, lamp, drip";
+const RUNNING: f64 = 0.005; // 开度不低于该值时计为运行，与网页端一致
 const TRUTH: &str = "true_temp, true_rh, true_co2, true_soil";
 const OUT: &str = "out_temp, out_rh, out_sun, set_temp, set_rh";
 /// 待用户处理的报警。传感器偏差报警为提示级，恢复后无需处理
@@ -220,14 +222,18 @@ impl Store {
         tx.commit()
     }
 
-    /// 仿真时间回退至 t 时，删除上一次运行在 t 之后产生的数据；农事记录与操作记录保留
-    pub fn rewind(&self, house: &str, t: u32) -> Result<()> {
+    /// 仿真时间回退至 t 时，删除上一次运行在 t 之后产生的数据，农事记录保留。shared：一并删除不属于具体大棚的操作记录
+    pub fn rewind(&self, house: &str, t: u32, shared: bool) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
         tx.execute("DELETE FROM minute WHERE house = ? AND t > ?", params![house, t])?;
         tx.execute("DELETE FROM zone_minute WHERE house = ? AND zone IN (1, 2, 3, 4) AND t > ?", params![house, t])?;
-        tx.execute("DELETE FROM event WHERE house = ? AND t > ?", params![house, t])?;
-        tx.execute("DELETE FROM alarm WHERE house = ? AND t > ?", params![house, t])?;
+        for table in ["event", "alarm", "command"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE house = ? AND t > ?"), params![house, t])?;
+        }
+        if shared {
+            tx.execute("DELETE FROM command WHERE house = '' AND t > ?", [t])?;
+        }
         tx.execute("UPDATE alarm SET ended = ?2 WHERE house = ?1 AND ended > ?2", params![house, t])?;
         tx.commit()
     }
@@ -249,8 +255,9 @@ impl Store {
         Ok(more)
     }
 
-    /// 单个分区一段时间的数据，按列返回。点数超过上限时，每 k 分钟取平均合并为一个点
-    pub fn history(&self, house: &str, zone: u32, from: u32, to: u32) -> Result<Value> {
+    /// 单个分区一段时间的数据，按列返回。点数超过上限时，每 k 分钟取平均合并为一个点。
+    /// stats 由合并前的逐分钟数据统计，wet 为湿度报警阈值
+    pub fn history(&self, house: &str, zone: u32, from: u32, to: u32, wet: f64) -> Result<Value> {
         self.read(|db| {
             // 按实际有数据的时段确定合并间隔：客户端查询全部数据时 from 为 0
             let end = |f: &str| -> Result<Option<u32>> {
@@ -265,6 +272,9 @@ impl Store {
             ))?;
             // 各列各点的累加和与有效个数。在此聚合比由数据库分组快数倍，后者须先对所有行排序
             let (mut t, mut c) = (vec![], vec![vec![]; q.column_count() - 1]);
+            // 前 6 列为传感器数据，统计最低值、累加和、最高值与有效个数；其后 8 列为设备开度，统计运行分钟数
+            let mut sense = [(f64::INFINITY, 0.0, f64::NEG_INFINITY, 0); 6];
+            let (mut on, mut over) = ([0; 8], 0);
             let mut rows = q.query(params![house, zone, from, to])?;
             while let Some(r) = rows.next()? {
                 let at = r.get::<_, u32>(0)? / k * k;
@@ -275,15 +285,26 @@ impl Store {
                 for (j, c) in (1..).zip(&mut c) {
                     if let (Some(x), Some((sum, n))) = (r.get::<_, Option<f64>>(j)?, c.last_mut()) {
                         (*sum, *n) = (*sum + x, *n + 1);
+                        if let Some(s) = sense.get_mut(j - 1) {
+                            *s = (s.0.min(x), s.1 + x, s.2.max(x), s.3 + 1);
+                            over += (j - 1 == RH_FIX && x > wet) as u32;
+                        } else if let Some(on) = on.get_mut(j - 7) {
+                            *on += (x >= RUNNING) as u32;
+                        }
                     }
                 }
             }
             let mean = |&(sum, n): &(f64, u32)| (n > 0).then(|| round(sum / n as f64));
             let c: Vec<Vec<_>> = c.iter().map(|c| c.iter().map(mean).collect()).collect();
+            let range = |i: usize| match sense[i] {
+                (_, _, _, 0) => Value::Null,
+                (low, sum, high, n) => json!([round(low), round(sum / n as f64), round(high)]),
+            };
             Ok(json!({
                 "t": t, "T": c[0], "RH": c[1], "CO2": c[2], "soil": c[3], "RHfix": c[4], "CO2fix": c[5], "u": c[6..14],
                 "out": {"T": c[14], "RH": c[15], "G": c[16]}, "set": {"T": c[17], "RH": c[18]},
                 "truth": {"T": c[19], "RH": c[20], "CO2": c[21], "soil": c[22]},
+                "stats": {"T": range(0), "RH": range(RH_FIX), "CO2": range(5), "soil": range(3), "wet": over, "on": on},
             }))
         })
     }
@@ -357,8 +378,8 @@ impl Store {
             .query_row(params![house, word(kind), zone, t, worst, bound], alarm)
     }
 
-    pub fn worse(&self, id: i64, worst: f64) -> Result<()> {
-        self.write("UPDATE alarm SET worst = ? WHERE id = ?", params![worst, id]).map(drop)
+    pub fn worse(&self, id: i64, worst: f64) -> Result<Alarm> {
+        self.db().prepare_cached("UPDATE alarm SET worst = ? WHERE id = ? RETURNING *")?.query_row(params![worst, id], alarm)
     }
 
     pub fn end_alarm(&self, id: i64, t: u32) -> Result<Alarm> {
