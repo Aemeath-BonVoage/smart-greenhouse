@@ -40,10 +40,11 @@ typedef struct {                            // 控制模块无法直接执行的
     char file[64], to[32];
     const char *version;                    // 当前固件版本，由调用方填写
     bool busy;                              // 是否正在升级，由调用方填写
+    uint32_t deaf;                          // 按位：最近一次读取时从站无响应的分区，由调用方填写
 } gh_ask;
 
-// 执行后端下发的一条指令，并返回响应
-void gh_do_command(gh_send send, void *to, const char *json, gh_ctrl *c, gh_ask *ask);
+// 执行后端下发的一条指令，并发送响应。设定计划或手动状态有变更时返回 true
+bool gh_do_command(gh_send send, void *to, const char *json, gh_ctrl *c, gh_ask *ask);
 
 // 解析小车测量结果，字段缺失或数值异常时返回 false
 bool gh_read_result(const char *json, gh_result *r);

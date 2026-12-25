@@ -23,19 +23,30 @@ static void load(void)
         ESP_LOGI("control", "恢复设定值：%.1f ℃，%.0f %%RH", (double)c.T_set, (double)c.RH_set);
 }
 
-static void obey(void)                      // 执行队列中的全部指令
+static bool obey(const reading *r)          // 执行队列中的全部指令，设定计划或手动状态有变更时返回 true
 {
     char text[COMMAND_MAX];
-    gh_ask ask = {.version = esp_app_get_description()->version};
-    bool any = false;
+    gh_ask ask = {.version = esp_app_get_description()->version, .deaf = r->s.t ? ~r->s.heard & ((1u << GH_Z) - 1) : 0};
+    bool changed = false;
     while (xQueueReceive(q_command, text, 0)) {
         ask.busy = update_busy();
-        gh_do_command(net_now, NULL, text, &c, &ask);
-        any = true;
+        changed |= gh_do_command(net_now, NULL, text, &c, &ask);
     }
     if (ask.zones) xTaskNotify(h_check, ask.zones, eSetBits);
-    if (any) save();
+    if (changed) save();
     if (ask.update) update_start(&ask);
+    return changed;
+}
+
+static void put_out(const reading *r, const gh_fix *f)          // 下发当前开度，并将状态写入离线日志
+{
+    output out = {.t = r->s.t};
+    gh_minute m;
+    memcpy(out.u, c.u, sizeof out.u);
+    xQueueOverwrite(q_output, &out);
+    if (!r->ready) return;                  // 尚有分区从未读取到数据，不得以零值上报
+    gh_minute_of(&m, &c, f, &r->s, r->lost);
+    log_put(LOG_MINUTE, &m, sizeof m);
 }
 
 #ifdef HANG_AT
@@ -56,18 +67,23 @@ void control_task(void *arg)
     (void)arg;
     bool told = false;
     gh_fix f = {0};
+    reading r = {0};
     load();
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
     for (;;) {
-        reading r;
         esp_task_wdt_reset();
-        const bool fresh = xQueueReceive(q_control, &r, pdMS_TO_TICKS(100));
-        obey();                             // 仿真暂停时仍可响应指令
+        const bool fresh = xQueueReceive(q_control, &r, pdMS_TO_TICKS(100)), changed = obey(&r);
         if (closing(CONTROL_SAVED)) {
             save();
             xEventGroupSetBits(g_close, CONTROL_SAVED);
         }
-        if (!fresh) continue;
+        if (!fresh) {
+            if (changed && told) {          // 两次计算之间收到的指令立即生效并上报，不等待下一分钟
+                gh_ctrl_manual(&c, r.s.heard);
+                put_out(&r, &f);
+            }
+            continue;
+        }
         if (!told) gh_tell_boot(net_keep, NULL, r.s.t, boot_why);
         told = true;
 
@@ -75,12 +91,7 @@ void control_task(void *arg)
         while (f.t != r.s.t && xQueueReceive(q_fix, &f, pdMS_TO_TICKS(200))) {}
         memcpy(c.u, r.u, sizeof c.u);       // 以设备的实际开度为准
         gh_ctrl_step(&c, &r.s, &f);
-        output out = {.t = r.s.t};
-        memcpy(out.u, c.u, sizeof out.u);
-        xQueueOverwrite(q_output, &out);
-        gh_minute m;
-        gh_minute_of(&m, &c, &f, &r.s, r.lost);
-        log_put(LOG_MINUTE, &m, sizeof m);
+        put_out(&r, &f);
 
         if (r.s.t % 60 == 0) {
             save();

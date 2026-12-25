@@ -113,15 +113,15 @@ void gh_ctrl_step(gh_ctrl *c, const gh_sample *s, const gh_fix *f)
     const float dt = GH_DT * (float)gap, G = s->G, To = s->To, Ho = s->RHo / 100 * gh_hs(To);
     const uint32_t m = s->t % GH_DAY;                      // 当日第几分钟
     for (int z = 0; z < GH_Z; z++) {
+        float *u = c->u[z], *I = c->I[z];
+        const float sun = G * (1 - GH_SHADE * u[GH_U_SHADE]);
+        const float light = sun + GH_LAMP / GH_PAR * u[GH_U_LAMP];               // 补光折算为等效室外日照
+        c->light[z] += GH_PAR * light * dt * 1e-6f;        // 由室外日照与设备开度计算，不依赖该分区的读数
         if (!(s->ok >> z & 1)) continue;                   // 该分区无有效读数，由 follow 处理
         const float T = s->zone[z].T, RH = s->zone[z].RH - f->b[z], CO2 = s->zone[z].CO2 - f->bc[z], soil = s->zone[z].soil;
-        float *u = c->u[z], *I = c->I[z];
         const float *man = c->manual[z], *safe = SAFE[(c->guard[z] = guard(c->guard[z], T)) < 0];
 #define PICK(d, v) (c->guard[z] && safe[d] >= 0 ? safe[d] : man[d] >= 0 ? man[d] : (v))    /* 优先级：安全保护 > 手动 > 自动 */
 
-        const float sun = G * (1 - GH_SHADE * u[GH_U_SHADE]);
-        const float light = sun + GH_LAMP / GH_PAR * u[GH_U_LAMP];               // 补光折算为等效室外日照
-        c->light[z] += GH_PAR * light * dt * 1e-6f;
         const float heat = u[GH_U_HEAT], fan = u[GH_U_FAN];                      // 上一分钟的开度
         u[GH_U_LAMP] = PICK(GH_U_LAMP, hold(u[GH_U_LAMP] > 0.5f, T < 24.5f, T > 25.5f) && m >= 15 * 60 && m < 23 * 60 && c->light[z] < GH_LIGHT_SET);
         u[GH_U_DRIP] = PICK(GH_U_DRIP, hold(u[GH_U_DRIP] > 0.5f, soil < 70, soil > 80));
@@ -164,6 +164,14 @@ void gh_ctrl_step(gh_ctrl *c, const gh_sample *s, const gh_fix *f)
 #undef PICK
     }
     follow(c, s, gap);
+}
+
+// 无响应的分区和由安全保护接管的设备除外；恢复自动的设备保持当前开度，由下一次计算更新
+void gh_ctrl_manual(gh_ctrl *c, uint32_t heard)
+{
+    for (int z = 0; z < GH_Z; z++)
+        for (int d = 0; d < GH_D; d++)
+            if ((heard >> z & 1) && c->manual[z][d] >= 0 && !(c->guard[z] && SAFE[c->guard[z] < 0][d] >= 0)) c->u[z][d] = c->manual[z][d];
 }
 
 #define COPY(x) memcpy(to->x, from->x, sizeof to->x)

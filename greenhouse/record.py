@@ -53,7 +53,7 @@ def main():
              for z in range(Z)]
     demo = dict(t=day, play=now + 8 * 60, plan=[list(slot) for slot in MINE], out={k: column([s['out'][k] for s in S], n) for k, n in dict(T=1, RH=1, G=0).items()},
                 zones=zones, truth=[{k: column([v['zones'][z][k] for v in V], n) for k, n in dict(T=1, RH=1, CO2=0, soil=1).items()} for z in range(Z)],
-                events=E, alarms=alarms, car=h['car'], settings=settings, info=dict(version='1.0.1', chip='ESP32 v3.0', ip='10.0.2.15', boot='power'),
+                events=E, alarms=alarms, car=h['car'], settings=settings, info=dict(version='1.0.2', chip='ESP32 v3.0', ip='10.0.2.15', boot='power'),
                 acts=[dict(type=kind, zone=zone, **{'from': now + m, 'to': now + m + long}, value=value) for _, m, kind, zone, long, value in ACTS])
     DEMO.write_text(json.dumps(demo, ensure_ascii=False, separators=(',', ':')), encoding='utf-8', newline='\n')
     print(f'已生成 {len(S)} 分钟数据，{len(E)} 个事件，{len(alarms)} 条报警，{DEMO.stat().st_size / 1e6:.1f} MB')

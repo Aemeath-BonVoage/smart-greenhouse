@@ -22,7 +22,7 @@ from sim import run
 
 FW = Path(__file__).resolve().parents[1] / 'firmware'
 CORE = FW / 'components/gh_core'
-EXPORT = ('host_sizes host_step gh_ctrl_init gh_check_init gh_ctrl_step gh_check_step gh_check_fix gh_hs gh_ppm gh_sane gh_plan_wrong gh_plan_use '
+EXPORT = ('host_sizes host_step gh_ctrl_init gh_check_init gh_ctrl_step gh_ctrl_manual gh_check_step gh_check_fix gh_hs gh_ppm gh_sane gh_plan_wrong gh_plan_use '
           'gh_ctrl_save gh_ctrl_load gh_check_save gh_check_load '
           'mb_crc16 mb_read mb_write mb_parse_read mb_parse_write '
           'gh_minute_of gh_tell_state gh_tell_events gh_tell_boot gh_tell_update gh_do_command gh_read_result').split()
@@ -55,7 +55,7 @@ MINUTE = np.dtype([('s', SAMPLE), ('f', GFIX), ('plan', SLOT, 6), ('slots', 'u4'
 
 class Ask(ct.Structure):
     _fields_ = [('zones', ct.c_uint32), ('update', ct.c_bool), ('port', ct.c_uint32), ('file', ct.c_char * 64), ('to', ct.c_char * 32),
-                ('version', ct.c_char_p), ('busy', ct.c_bool)]
+                ('version', ct.c_char_p), ('busy', ct.c_bool), ('deaf', ct.c_uint32)]
 
 
 def compile_core():
@@ -104,7 +104,7 @@ def lib():
             getattr(_lib, f).restype = ct.c_size_t
         _lib.mb_crc16.restype = ct.c_uint16
         _lib.gh_plan_wrong.restype = ct.c_char_p
-        for f in ('gh_ctrl_load', 'gh_check_load', 'gh_read_result', 'gh_sane'):
+        for f in ('gh_ctrl_load', 'gh_check_load', 'gh_read_result', 'gh_sane', 'gh_do_command'):
             getattr(_lib, f).restype = ct.c_bool
         n = np.zeros(10, 'u4')
         _lib.host_sizes(ptr(n))

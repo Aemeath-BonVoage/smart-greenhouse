@@ -68,7 +68,7 @@ static const char *download(void)           // 成功时返回 NULL，否则返�
     esp_app_desc_t d;
     esp_https_ota_handle_t h = NULL;
     snprintf(url, sizeof url, "http://%s:%lu/firmware/%s", conf.host, (unsigned long)job.port, job.file);
-    const esp_http_client_config_t http = {.url = url, .timeout_ms = 10000, .keep_alive_enable = true};
+    const esp_http_client_config_t http = {.url = url, .timeout_ms = 10000, .buffer_size = 4096, .keep_alive_enable = true};     // 每次接收并写入一个 Flash 扇区
     const esp_https_ota_config_t ota = {.http_config = &http};
     if (esp_https_ota_begin(&ota, &h) != ESP_OK) return "固件下载失败";
     if (esp_https_ota_get_img_desc(h, &d) != ESP_OK || strcmp(d.project_name, esp_app_get_description()->project_name) || strcmp(d.version, job.to)) {
@@ -78,7 +78,7 @@ static const char *download(void)           // 成功时返回 NULL，否则返�
     const int64_t end = esp_timer_get_time() + GIVE_UP * 1000000LL;
     esp_err_t e;
     while ((e = esp_https_ota_perform(h)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS && esp_timer_get_time() < end)
-        vTaskDelay(1);                      // 每接收一块后让出 CPU，避免空闲任务长时间得不到运行而触发看门狗
+        vTaskDelay(pdMS_TO_TICKS(10));      // 每接收一块后停顿 10 ms，避免空闲任务长时间得不到运行而触发看门狗
     if (e != ESP_OK || !esp_https_ota_is_complete_data_received(h)) {
         esp_https_ota_abort(h);
         return "固件下载中断，仍使用原版本";

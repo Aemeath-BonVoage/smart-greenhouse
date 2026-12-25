@@ -245,6 +245,7 @@ static const char *execute(const char *json, gh_ctrl *c, gh_ask *ask)
         if (d == GH_D) return "设备无效";
         if (!value || (strncmp(value, "null", 4) && (!number(json, "value", &x) || x < 0 || x > 1))) return "开度须在 0～1 之间";
         if (time && strncmp(time, "null", 4) && (!whole(json, "minutes", &minutes) || minutes < 1 || minutes > GH_DAY)) return "时长须在 1～1440 分钟之间";
+        if (x >= 0 && ask->deaf >> (zone - 1) & 1) return "该分区通信中断，设备无法控制";
         c->manual[zone - 1][d] = x;         // value 为 null 时 x 保持 -1，即恢复自动控制
         c->until[zone - 1][d] = x >= 0 && minutes ? c->t + minutes : 0;
         return NULL;
@@ -262,13 +263,14 @@ static const char *execute(const char *json, gh_ctrl *c, gh_ask *ask)
     return "指令格式错误";
 }
 
-void gh_do_command(gh_send send, void *to, const char *json, gh_ctrl *c, gh_ask *ask)
+bool gh_do_command(gh_send send, void *to, const char *json, gh_ctrl *c, gh_ask *ask)
 {
     uint32_t id = 0;
-    if (!whole(json, "id", &id)) return;    // 缺少编号时响应无法与指令对应，直接忽略
+    if (!whole(json, "id", &id)) return false;                  // 缺少编号时响应无法与指令对应，直接忽略
     const char *why = execute(json, c, ask);
     if (why)
         tell(send, to, "event", "{\"t\":%lu,\"type\":\"reply\",\"id\":%lu,\"ok\":false,\"why\":\"%s\"}", (unsigned long)c->t, (unsigned long)id, why);
     else
         tell(send, to, "event", "{\"t\":%lu,\"type\":\"reply\",\"id\":%lu,\"ok\":true}", (unsigned long)c->t, (unsigned long)id);
+    return !why && !same(json, "type", "car") && !same(json, "type", "update");
 }

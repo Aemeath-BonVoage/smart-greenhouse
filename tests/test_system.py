@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import esp
 from plant import Plant
-from test_esp32 import DATE, Bench, free, program
+from test_esp32 import DATE, SLOW, Bench, free, program
 from test_server import Rig
 
 
@@ -61,7 +61,7 @@ def test_a_normal_day(house):
     house.run(120)
     h = house.whole(120)
     assert {e['zone'] for e in house.get('events') if e['type'] == 'check'} == {1, 2, 3, 4}
-    assert house.get('state')['info']['version'] == '1.0.1'
+    assert house.get('state')['info']['version'] == '1.0.2'
     assert max(abs(a - b) for a, b in zip(h['RHfix'][-20:], h['truth']['RH'][-20:])) < 3
     day, = house.get(f'days?from={DATE // 1440}&to={DATE // 1440}')
     assert day['zones'][0]['minutes'] in (120, 121) and 0.5 < day['zones'][0]['hours'][0] < 2
@@ -123,7 +123,7 @@ def test_update_from_web(house):
     with urllib.request.urlopen(r, timeout=20) as a:
         assert json.loads(a.read())['version'] == '1.1.0'
     assert house.web(type='update') == (True, None)
-    house.wait(lambda: (house.get('state')['info'] or {}).get('version') == '1.1.0', 90)
+    house.wait(lambda: (house.get('state')['info'] or {}).get('version') == '1.1.0', SLOW)
     house.wait(lambda: any(e['type'] == 'update' and e['ok'] for e in house.get('events')), 90)
     assert {'update', 'firmware'} <= {c['command']['type'] for c in house.get('commands')}
     house.late = []

@@ -96,6 +96,12 @@ static void write_zone(reading *now, int z, const float u[GH_D])
     for (int d = 0; d < GH_D; d++) now->u[z][d] = v[d] / 10000.0f;
 }
 
+static void write_all(reading *now, const output *out)
+{
+    for (int z = 0; z < GH_Z; z++)
+        if (now->s.heard >> z & 1) write_zone(now, z, out->u[z]);   // 无响应的分区不写入，设备保持原开度
+}
+
 void bus_task(void *arg)
 {
     (void)arg;
@@ -109,12 +115,15 @@ void bus_task(void *arg)
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
 
     static reading now = {.s = {.To = 10, .RHo = 70}};              // 气象站始终无响应时采用的室外温度和湿度
+    output out;
     bool started = false;
+    uint32_t known = 0;                                             // 按位：启动后已读取到数据的分区
     int miss[GH_Z] = {0};
     for (;;) {
         esp_task_wdt_reset();
         const uint32_t t = read_outside(&now.s);
         if (!t || (started && t == now.s.t)) {                      // 尚未取得时间，或尚未进入新的一分钟
+            if (started && xQueueReceive(q_output, &out, 0) && out.t == now.s.t) write_all(&now, &out);        // 立即执行手动控制，或补写迟到的计算结果
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
@@ -131,15 +140,15 @@ void bus_task(void *arg)
             if (miss[z] == LOST) now.lost |= 1u << z;
         }
         started = true;
+        known |= now.s.ok;
+        now.ready = (known | now.lost) == (1u << GH_Z) - 1;
         xQueueOverwrite(q_check, &now);
         xQueueOverwrite(q_control, &now);
 
-        output out;
         bool got;
         do got = xQueueReceive(q_output, &out, pdMS_TO_TICKS(1000));
         while (got && out.t != t);                                  // 丢弃上一分钟迟到的结果
         if (!got) ESP_LOGW("bus", "控制计算超时，设备保持原开度");
-        for (int z = 0; got && z < GH_Z; z++)
-            if (now.s.heard >> z & 1) write_zone(&now, z, out.u[z]);                 // 无响应的分区不写入，设备保持原开度
+        else write_all(&now, &out);
     }
 }

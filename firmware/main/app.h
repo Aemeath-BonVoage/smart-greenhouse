@@ -16,6 +16,7 @@ typedef struct {
     gh_sample s;
     float u[GH_Z][GH_D];                    // 设备当前的实际开度
     uint32_t lost;                          // 按位：连续 3 次读取失败的分区
+    bool ready;                             // 各分区均已读取到数据或已判定为通信中断。启动后首次读取失败时最多延迟 2 分钟
 } reading;
 
 typedef struct {

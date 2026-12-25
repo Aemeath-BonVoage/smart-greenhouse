@@ -188,13 +188,17 @@ def test_nothing_is_lost(bench):
 
 
 def test_commands(bench):
-    """设定计划按时切换，定时手动到期恢复自动控制，掉电后均保留；停机 3 min 以上时，各区均待校准；总线整体中断后，逐区上报通信恢复"""
+    """设定计划按时切换，定时手动到期恢复自动控制，掉电后均保留；分区无响应时拒绝手动控制；停机 3 min 以上时，各区均待校准；总线整体中断后，逐区上报通信恢复"""
     b = bench(Plant(5, days=4, base=DATE)).on()
     b.run(10)
     assert b.do(type='plan', plan=[[0, 9, 84]]) == (False, '温度设定须在 10～25 ℃ 之间')
     assert b.do(type='plan', plan=[[0, 14, 84], [30, 18, 80]]) == (True, None)
     assert b.do(type='device', zone=2, device='lamp', value=1, minutes=40) == (True, None)
     assert b.do(type='device', zone=3, device='fan', value=0.5) == (True, None)
+    b.wait(lambda: b.of('state')[-1]['zones'][2]['manual'] == 2)         # 时间未推进，指令仍立即执行并上报
+    s = b.of('state')[-1]
+    assert s['set'] == dict(T=14, RH=84) and s['zones'][1]['u'][6] == 1 and s['zones'][2]['u'][1] == 0.5
+    b.wait(lambda: (b.world.slaves.u[1, 6], b.world.slaves.u[2, 1]) == (1, 0.5))
     b.run(10)
     b.wait(lambda: b.of('state')[-1]['t'] == DATE + 20)
     s = b.of('state')[-1]
@@ -209,6 +213,12 @@ def test_commands(bench):
     b.wait(lambda: b.of('state')[-1]['t'] == DATE + 55)
     s = b.of('state')[-1]
     assert [z['manual'] for z in s['zones']] == [0, 0, 2, 0] and [z['doubt'] for z in s['zones']] == [0] * 4 and b.world.slaves.u[1, 6] == 0
+    b.world.slaves.mute[4] = b.world.plant.t + 2
+    b.run(1)
+    b.wait(lambda: b.of('state')[-1]['t'] == b.world.plant.t)
+    assert b.do(type='device', zone=4, device='lamp', value=1) == (False, '该分区通信中断，设备无法控制')
+    assert b.do(type='device', zone=1, device='lamp', value=1)[0] and b.do(type='device', zone=1, device='lamp', value=None)[0]
+    b.run(2)
     b.off()
     for _ in range(6):
         b.world.tick()
@@ -258,6 +268,9 @@ def shop():
     s.shutdown()
 
 
+SLOW = 180                                                               # 模拟器写入 Flash 较慢，单次下载约需 30 s，本机负载较高时更长
+
+
 def program(work=esp.WORK):
     return (work / 'build/greenhouse.bin').read_bytes()
 
@@ -271,9 +284,9 @@ def test_update_refused(bench, shop):
                                ('short.bin', '1.1.0', '校验失败|下载中断')):
         n = len(b.events('update'))
         assert b.do(type='update', port=shop['port'], file=file, version=version) == (True, None)
-        b.wait(lambda: len(b.events('update')) > n, 60)
+        b.wait(lambda: len(b.events('update')) > n, SLOW)
         assert not b.events('update')[-1]['ok'] and re.search(why, b.events('update')[-1]['why']), (file, b.events('update')[-1])
-    assert b.do(type='update', port=shop['port'], file='good.bin', version='1.0.1') == (False, '当前已是该版本')
+    assert b.do(type='update', port=shop['port'], file='good.bin', version='1.0.2') == (False, '当前已是该版本')
     b.run(10)
     assert b.late == [] and len(b.events('boot')) == 1
 
@@ -288,7 +301,7 @@ def test_update(bench, shop):
     assert b.do(type='update', port=shop['port'], file='good.bin', version='1.1.0') == (True, None)
     b.run(5)
     assert b.late == []
-    b.wait(lambda: b.info() and b.info()['version'] == '1.1.0', 90)
+    b.wait(lambda: b.info() and b.info()['version'] == '1.1.0', SLOW)
     print(f'下载、校验和重启共耗时 {time.monotonic() - start:.0f} 秒')
     assert b.info()['boot'] == 'update'
     b.run(5)
@@ -310,13 +323,13 @@ def test_bad_update_rolls_back(bench, shop):
     b.run(80)
     shop['bad.bin'] = esp.renumber(program(HANG), '6.6.6')
     assert b.do(type='update', port=shop['port'], file='bad.bin', version='6.6.6')[0]
-    b.wait(lambda: 'reason' in (b.events('boot')[-1]) and len(b.events('boot')) == 2, 90)
+    b.wait(lambda: len(b.events('boot')) == 2, SLOW)
     assert b.events('boot')[-1]['reason'] == 'update'
     n = len(b.of('info'))
-    b.wait(lambda: len(b.of('info')) > n and b.info() and b.info()['version'] == '1.0.1', 60, speed=10)      # 第 90 分钟进入死循环
+    b.wait(lambda: len(b.of('info')) > n and b.info() and b.info()['version'] == '1.0.2', 60, speed=10)      # 第 90 分钟进入死循环
     b.wait(lambda: b.events('update') and len(b.events('boot')) == 3)
     assert b.info()['boot'] == 'rollback' and b.events('boot')[-1]['reason'] == 'rollback'
-    assert b.events('update')[-1]['ok'] is False and b.events('update')[-1]['why'] == '6.6.6 版运行异常，已回滚至 1.0.1 版'
+    assert b.events('update')[-1]['ok'] is False and b.events('update')[-1]['why'] == '6.6.6 版运行异常，已回滚至 1.0.2 版'
     b.late = []
     b.run(30)
     assert b.late == []

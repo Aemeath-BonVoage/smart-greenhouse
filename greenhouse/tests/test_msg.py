@@ -121,6 +121,37 @@ def test_commands(box):
     assert not do(m, say, id=8, **u)['ok']                               # 升级进行中
 
 
+def test_manual_takes_effect_at_once(box):
+    """手动开度无需等待下一次计算；无响应的分区和由安全保护接管的设备不受影响，恢复自动的设备保持当前开度"""
+    m, say = box
+    m.c['guard'][0, 0], m.c['u'][0, 0] = 1, [0, 1, 1, 0.3, 0, 0, 0, 0]    # 1 区过热：加热、风机、侧窗、补光由安全保护接管
+    before = m.c['u'][0].copy()
+    for z, d, v in ((1, 'fan', 0.2), (1, 'mist', 1), (2, 'fan', 0.7), (2, 'heat', None), (4, 'lamp', 1)):
+        assert do(m, say, id=1, type='device', zone=z, device=d, value=v)['ok']
+    L.gh_ctrl_manual(ptr(m.c), 0b0111)                                   # 4 区无响应
+    before[0, 5], before[1, 1] = 1, 0.7
+    assert m.c['u'][0] == pytest.approx(before) and tell(m, say)[1]['zones'][1]['u'][1] == 0.7
+
+
+def test_which_commands_change_the_state(box):
+    """仅设定计划和手动状态变更时要求立即上报；派车、升级和无效指令不要求"""
+    m, say = box
+
+    def changed(**cmd):
+        return L.gh_do_command(say.f, None, json.dumps(dict(cmd, id=1)).encode(), ptr(m.c), ct.byref(m.ask))
+    assert changed(type='plan', plan=[[0, 16, 84]]) and changed(type='device', zone=1, device='fan', value=1) and changed(type='auto')
+    assert not changed(type='car', zone=1) and not changed(type='plan', plan=[]) and not changed(type='update', port=1, file='a', version='2')
+
+
+def test_unreachable_zone(box):
+    """从站无响应的分区无法执行手动控制，指令返回失败；恢复自动不受限制"""
+    m, say = box
+    m.ask.deaf = 0b0100
+    assert do(m, say, id=1, type='device', zone=3, device='lamp', value=1) == dict(t=DAY - 1, type='reply', id=1, ok=False, why='该分区通信中断，设备无法控制')
+    assert (m.c['manual'][0, 2] == -1).all()
+    assert do(m, say, id=2, type='device', zone=3, device='lamp', value=None)['ok'] and do(m, say, id=3, type='device', zone=2, device='lamp', value=1)['ok']
+
+
 @pytest.mark.parametrize('cmd', [
     dict(type='plan'), dict(type='plan', plan=[]), dict(type='plan', plan=[[0, 9, 84]]), dict(type='plan', plan=[[0, 16, 95]]), dict(type='plan', plan=[[0, 16]]),
     dict(type='plan', plan=[0, 16, 84]), dict(type='plan', plan=[[0, 16, 84, 1]]), dict(type='plan', plan=[[0.5, 16, 84]]), dict(type='plan', plan=[['0', 16, 84]]),

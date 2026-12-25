@@ -65,6 +65,7 @@ typedef struct {
 
 void gh_ctrl_init(gh_ctrl *c);
 void gh_ctrl_step(gh_ctrl *c, const gh_sample *s, const gh_fix *f);             // 结果写入 c->u
+void gh_ctrl_manual(gh_ctrl *c, uint32_t heard);                                // 将手动开度立即写入 c->u，不等待下一次计算。heard 同 gh_sample
 const char *gh_plan_wrong(const gh_slot *plan, uint32_t slots);                 // 检查设定计划，有效时返回 NULL，否则返回错误说明
 void gh_plan_use(gh_ctrl *c, uint32_t t);                                       // 按 t 时刻所在时段更新 T_set、RH_set
 
