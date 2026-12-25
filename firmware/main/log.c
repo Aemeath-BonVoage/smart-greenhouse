@@ -20,6 +20,7 @@ static const esp_partition_t *part;
 static SemaphoreHandle_t lock;
 static uint32_t total, head, tail;          // 总条数；下一条记录的编号；最早一条待发送记录的编号
 static uint32_t newest, newest_t, told;     // 启动后最新一条分钟记录的编号和时间；最后一条按实时状态发送的记录编号
+static uint32_t past_t;                     // 掉电前最后一条分钟记录的时间
 
 static size_t place(uint32_t seq) { return seq % total * sizeof(record); }
 
@@ -27,6 +28,8 @@ static uint32_t crc_of(const record *r)
 {
     return esp_rom_crc32_le(esp_rom_crc32_le(0, (const uint8_t *)r, offsetof(record, crc)), r->data, sizeof r->data);
 }
+
+uint32_t log_time(void) { return past_t; }
 
 void log_init(void)
 {
@@ -43,6 +46,10 @@ void log_init(void)
     head = tail = last + 1;
     for (uint32_t i = 0; i < total; i++)
         if (all[i].seq % total == i && last - all[i].seq < total && all[i].sent && all[i].seq < tail) tail = all[i].seq;
+    for (uint32_t s = last; s && last - s < 10 * PER && !past_t; s--) {
+        const record *r = &all[s % total];
+        if (r->seq == s && r->kind == LOG_MINUTE && r->crc == crc_of(r)) past_t = ((const gh_minute *)r->data)->s.t;
+    }
     // 上次写入中途掉电时，该位置已无法重复写入，从下一个扇区开始
     const uint8_t *next = (const uint8_t *)&all[head % total];
     for (size_t i = 0; head % PER && i < sizeof(record); i++)

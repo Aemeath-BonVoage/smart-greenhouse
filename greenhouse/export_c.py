@@ -39,6 +39,7 @@ def text():
     out += ['', '// 校准滤波器的参数']
     for k, v, note in (('R', Car.R, '小车单次测量的噪声方差'), ('Q', Car.Q, '偏差每分钟的过程噪声方差'), ('QA', JointCar.QA, '模型系数每分钟的过程噪声方差'),
                        ('RM', JointCar.RM, '模型误差方差的下限'), ('SD', JointCar.SD, '模型系数初始误差的标准差'), ('TH', TH, '派车阈值：湿度偏差估计的方差'),
+                       ('GATE', JointCar.GATE, '现场测量与原估计之差超过标准差的该倍数时，以本次测量为准'),
                        ('LIMIT', Model.LIMIT, '突变阈值的下限 %RH'), ('TIMES', Model.TIMES, '突变阈值与残差日常跳变标准差之比')):
         out.append(f'#define GH_{k} {num(v)}  // {note}')
     return '\n'.join(out) + '\n'

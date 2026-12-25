@@ -171,8 +171,10 @@ class JointCar(Car):
     模型误差的方差由新息最近一天的波动估计，并扣除系数不确定性引起的部分。剩余部分按最不利情况处理：假设误差在一天内完全相关，
     96 个采样仅相当于 1 个独立样本，因此方差取 96 倍。模型严重失配时，模型信息的权重趋近于零，方法退化为 Car。
     CO2 无对应的模型信息，仍按 Car 的方法校正。QA、RM 和 th 在参数选取用的仿真（TUNE）上确定，不使用正式对比的仿真（FRESH）。
+    现场测量与原估计之差超过标准差的 GATE 倍时，判定传感器状态已改变（例如已更换传感器），以本次测量为准。
     """
     QA, RM, SD = 0.005 ** 2 / DAY, 30.0, 0.15                            # 系数每分钟的过程噪声方差；模型误差方差的下限；系数初始误差的标准差
+    GATE = 5.0
 
     def __init__(self, shape, own, th=1.2, **kw):
         super().__init__(shape, own, th)
@@ -206,10 +208,13 @@ class JointCar(Car):
         model.shift((slice(None), slice(None)), K[1:] * e)
 
     def learn(self, k, z, m, model):
+        e = m[0] - self.b[0, k, z]
+        if e ** 2 > self.GATE ** 2 * (self.C[0, 0, k, z] + self.R):
+            self.C[0, 0, k, z], self.P[k, z] = max(self.C[0, 0, k, z], 10.0), max(self.P[k, z], 10.0)
         c = self.C[:, 0, k, z].copy()
         K = c / (c[0] + self.R)
         self.C[:, :, k, z] -= np.outer(K, c)
-        d = K * (m[0] - self.b[0, k, z])
+        d = K * e
         self.b[0, k, z] += d[0]
         model.shift((k, z), d[1:])
         g = self.P[k, z] / (self.P[k, z] + self.R)

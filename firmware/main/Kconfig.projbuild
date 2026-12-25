@@ -1,0 +1,50 @@
+menu "智慧大棚控制器"
+
+    choice GH_BOARD
+        prompt "运行平台"
+        default GH_BOARD_QEMU
+
+        config GH_BOARD_QEMU
+            bool "QEMU 仿真器，虚拟以太网"
+        config GH_BOARD_ESP32
+            bool "ESP32 开发板，Wi-Fi"
+    endchoice
+
+    choice GH_CLOCK
+        prompt "时间来源"
+        default GH_CLOCK_BUS
+
+        config GH_CLOCK_BUS
+            bool "气象站寄存器，用于大棚仿真，支持加速运行"
+        config GH_CLOCK_SNTP
+            bool "网络对时，用于实际大棚"
+    endchoice
+
+    config GH_NTP_SERVER
+        string "对时服务器"
+        default "ntp.aliyun.com"
+        depends on GH_CLOCK_SNTP
+
+    config GH_UTC_OFFSET
+        int "当地时间与 UTC 之差，分钟"
+        default 480
+        range -720 840
+        depends on GH_CLOCK_SNTP
+
+    config GH_BUS_TX
+        int "总线串口的发送引脚"
+        default 17
+
+    config GH_BUS_RX
+        int "总线串口的接收引脚"
+        default 16
+
+    config GH_BUS_DE
+        int "RS485 方向控制引脚，发送时为高电平，-1 表示不使用"
+        default -1
+
+    config GH_BUS_BAUD
+        int "总线波特率"
+        default 115200
+
+endmenu

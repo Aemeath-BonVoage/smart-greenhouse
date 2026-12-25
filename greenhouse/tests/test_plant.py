@@ -4,6 +4,7 @@ import queue
 import socket
 import threading
 import time
+from types import SimpleNamespace
 import numpy as np
 import pytest
 import ccore
@@ -172,11 +173,31 @@ class FakeBus:
         self.out.append((topic, json.loads(json.dumps(data))))
 
 
+def test_time_waits_for_controller(monkeypatch):
+    """收到控制器的首个请求前，时间不推进；此后未写入开度时，每分钟最多等待 3 s，避免首次写入失败时双方互相等待"""
+    now = [100.0]
+    monkeypatch.setattr('plant.time.monotonic', lambda: now[0])
+    w = World(Plant(2, days=3), SimpleNamespace(swap=lambda *_: None), FakeBus())
+    start = w.plant.t
+
+    def wait(seconds):
+        for _ in range(seconds):
+            now[0] += 1
+            w.once()
+        return w.plant.t - start
+    assert wait(20) == 0
+    ask = bytes([5, 4, 0, 0, 0, 5])
+    w.slaves.feed(ask + crc16(ask))
+    assert [wait(2), wait(1), wait(18)] == [0, 1, 7]
+    w.slaves.wrote.update(range(1, Z + 1))
+    assert wait(1) == 8
+
+
 def test_whole_program():
     """以 TCP 端口模拟 QEMU 的串口：读写正确，控制器写回后才推进下一分钟；格式错误的消息不影响运行；断开后可重新连接"""
     server = socket.create_server(('127.0.0.1', 0))
     bus, stop = FakeBus(), threading.Event()
-    w = World(Plant(2, days=3), Line('127.0.0.1', server.getsockname()[1]), bus, speed=60)
+    w = World(Plant(2, days=3), Line(f'127.0.0.1:{server.getsockname()[1]}'), bus, speed=60)
     th = threading.Thread(target=lambda: [w.once() for _ in iter(stop.is_set, True)], daemon=True)
     th.start()
     try:

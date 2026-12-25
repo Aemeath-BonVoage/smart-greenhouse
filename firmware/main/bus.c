@@ -1,6 +1,7 @@
 // 总线任务，优先级最高：经 Modbus-RTU 读取 5 个从站，并将计算所得的开度写入 4 个分区
 #include <math.h>
 #include <stdatomic.h>
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
@@ -11,7 +12,7 @@
 #define PORT UART_NUM_1
 #define TRIES 3                             // 单次请求的最大发送次数，无响应时重发
 #define LOST 3                              // 连续 3 分钟读取失败，判定为通信中断
-#define WEATHER 5                           // 室外气象站的从站地址，系统时间亦取自该从站
+#define WEATHER 5                           // 室外气象站的从站地址
 
 static _Atomic uint32_t minute;
 
@@ -52,6 +53,24 @@ static bool set(uint8_t addr, uint16_t n, const uint16_t *v)
     return false;
 }
 
+// 读取室外气象，返回当前时间，尚未取得时间时返回 0
+static uint32_t read_outside(gh_sample *s)
+{
+#if CONFIG_GH_CLOCK_SNTP                    // 时间取自系统时钟，每分钟读取一次气象站，无响应时沿用上一次的数据
+    uint16_t v[3];
+    const uint32_t t = clock_minute();
+    if (!t || t == s->t || !get(WEATHER, MB_READ_INPUT, 3, v, TRIES)) return t;
+#else                                       // 时间取自气象站寄存器，仿真加速或暂停时，控制器随之同步
+    uint16_t v[5];
+    if (!get(WEATHER, MB_READ_INPUT, 5, v, TRIES)) return 0;
+    const uint32_t t = (uint32_t)v[3] << 16 | v[4];
+#endif
+    s->To = (int16_t)v[0] / 100.0f;
+    s->RHo = v[1] / 100.0f;
+    s->G = v[2] / 10.0f;
+    return t;
+}
+
 // 读取一个分区，读数有效时返回 true。fresh：启动后首次读取或通信恢复，此时设备开度未知，需一并读取
 static bool read_zone(reading *now, int z, int tries, bool fresh)
 {
@@ -81,28 +100,25 @@ void bus_task(void *arg)
 {
     (void)arg;
     const uart_config_t config = {
-        .baud_rate = 115200, .data_bits = UART_DATA_8_BITS, .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1, .source_clk = UART_SCLK_DEFAULT};
+        .baud_rate = CONFIG_GH_BUS_BAUD, .data_bits = UART_DATA_8_BITS, .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1, .source_clk = UART_SCLK_DEFAULT};
     ESP_ERROR_CHECK(uart_driver_install(PORT, 256, 0, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(PORT, &config));
-    ESP_ERROR_CHECK(uart_set_pin(PORT, BUS_TX, BUS_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+    ESP_ERROR_CHECK(uart_set_pin(PORT, CONFIG_GH_BUS_TX, CONFIG_GH_BUS_RX, CONFIG_GH_BUS_DE, UART_PIN_NO_CHANGE));
+    ESP_ERROR_CHECK(gpio_pullup_en(CONFIG_GH_BUS_RX));                              // 未接线时保持空闲电平，避免悬空引脚引入干扰
+    if (CONFIG_GH_BUS_DE >= 0) ESP_ERROR_CHECK(uart_set_mode(PORT, UART_MODE_RS485_HALF_DUPLEX));
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
 
-    static reading now;
+    static reading now = {.s = {.To = 10, .RHo = 70}};              // 气象站始终无响应时采用的室外温度和湿度
     bool started = false;
     int miss[GH_Z] = {0};
     for (;;) {
-        uint16_t v[5];
         esp_task_wdt_reset();
-        const bool ok = get(WEATHER, MB_READ_INPUT, 5, v, TRIES);
-        const uint32_t t = ok ? (uint32_t)v[3] << 16 | v[4] : 0;
-        if (!ok || (started && t == now.s.t)) {                     // 通信未建立，或尚未进入新的一分钟
+        const uint32_t t = read_outside(&now.s);
+        if (!t || (started && t == now.s.t)) {                      // 尚未取得时间，或尚未进入新的一分钟
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
         now.s.t = t;
-        now.s.To = (int16_t)v[0] / 100.0f;
-        now.s.RHo = v[1] / 100.0f;
-        now.s.G = v[2] / 10.0f;
         now.s.ok = now.s.heard = now.lost = 0;
         atomic_store(&minute, t);
         for (int z = 0; z < GH_Z; z++) {                            // 通信中断的分区仅尝试一次，避免延误其他分区

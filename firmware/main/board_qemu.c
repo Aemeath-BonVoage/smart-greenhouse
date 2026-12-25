@@ -1,4 +1,4 @@
-// 板级相关代码，当前适配乐鑫的 QEMU 仿真器
+// QEMU 仿真器的联网和启动部分，实物开发板见 board_esp32.c
 #include "esp_eth.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -9,10 +9,9 @@
 #include "soc/timer_group_reg.h"
 #include "board.h"
 
-// 仅 QEMU 需要。实物芯片复位时同时清除中断状态，QEMU 则不会：复位时刻若有中断挂起，对应的 CPU 中断输入将一直处于有效电平，
+// 实物芯片复位时同时清除中断状态，QEMU 则不会：复位时刻若有中断挂起，对应的 CPU 中断输入将一直处于有效电平，
 // 清空中断矩阵也无法撤销。启动过程中首个使用该中断输入的模块会在处理函数注册之前被中断，导致芯片反复崩溃、无法启动。
-// 因此在系统启用首个中断输入（定时器，初始化优先级 100）之前，将定时器中断依次映射到每个中断输入并清除，使其恢复无效电平。
-// 移植到实物硬件后可以删除，保留也不影响运行
+// 因此在系统启用首个中断输入（定时器，初始化优先级 100）之前，将定时器中断依次映射到每个中断输入并清除，使其恢复无效电平
 ESP_SYSTEM_INIT_FN(quiet_lines, SECONDARY, BIT(0), 99)
 {
     REG_CLR_BIT(TIMG_INT_ENA_TIMERS_REG(0), TIMG_LACT_INT_ENA);
@@ -26,7 +25,7 @@ ESP_SYSTEM_INIT_FN(quiet_lines, SECONDARY, BIT(0), 99)
     return ESP_OK;
 }
 
-void board_net_start(void)                  // QEMU 虚拟网口
+void board_net_start(void)                  // 虚拟以太网
 {
     const esp_netif_config_t netif_config = ESP_NETIF_DEFAULT_ETH();
     const eth_mac_config_t mac_config = ETH_MAC_DEFAULT_CONFIG();

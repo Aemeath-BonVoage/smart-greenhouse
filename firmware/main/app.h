@@ -46,7 +46,7 @@ void check_task(void *arg);
 void control_task(void *arg);
 void net_task(void *arg);
 
-uint32_t bus_now(void);                     // 当前时间，分钟。取自气象站，首次读取成功前为 0
+uint32_t bus_now(void);                     // 当前时间，分钟。取得时间前为 0
 
 // ---- net.c ----
 void net_init(void);
@@ -63,6 +63,7 @@ typedef struct {
     uint32_t sent;                          // 擦除后为全 1，发送成功后写为 0
 } record;
 void log_init(void);
+uint32_t log_time(void);                    // 掉电前最后一条分钟记录的时间，无记录时为 0
 void log_put(uint32_t kind, const void *data, size_t n);
 bool log_next(record *r, bool *live);       // 取下一条待发送的记录。live：该记录为实时状态，而非续传
 void log_done(const record *r);
@@ -71,11 +72,16 @@ void log_done(const record *r);
 typedef struct {
     char id[17], host[64], user[33], password[65];
     uint16_t port;
+    char ssid[33], key[65];                 // Wi-Fi 名称和密码，仅实物开发板使用
 } config;
 extern config conf;
 void store_init(void);
 bool store_load(const char *key, void *data, size_t n);
 void store_save(const char *key, const void *data, size_t n);
+
+// ---- clock.c：网络对时，编译选项为 GH_CLOCK_SNTP ----
+void clock_init(uint32_t last);             // last 为掉电前的时间，取自离线日志
+uint32_t clock_minute(void);                // 自 1970 年起的当地时间分钟数，未取得时间时为 0
 
 // ---- update.c：远程升级 ----
 const char *update_boot(void);              // 启动时调用。本次启动与升级有关时返回 update 或 rollback，否则返回 NULL

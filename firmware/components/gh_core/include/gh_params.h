@@ -46,5 +46,6 @@ static const float GH_ZONE_X[GH_Z] = {6.0f, 18.0f, 30.0f, 42.0f};  // 测点至�
 #define GH_RM 30.0f  // 模型误差方差的下限
 #define GH_SD 0.15f  // 模型系数初始误差的标准差
 #define GH_TH 1.2f  // 派车阈值：湿度偏差估计的方差
+#define GH_GATE 5.0f  // 现场测量与原估计之差超过标准差的该倍数时，以本次测量为准
 #define GH_LIMIT 2.5f  // 突变阈值的下限 %RH
 #define GH_TIMES 4.0f  // 突变阈值与残差日常跳变标准差之比

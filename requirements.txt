@@ -3,4 +3,5 @@ scipy~=1.15
 pandas~=2.2
 matplotlib~=3.10
 paho-mqtt~=2.1
+pyserial~=3.5
 pytest~=9.0

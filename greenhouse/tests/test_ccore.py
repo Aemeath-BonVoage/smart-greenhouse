@@ -6,7 +6,7 @@ import ccore
 import export_c
 from ccore import CCar, CControl, CHECK, CHECK_SAVED, CTRL, CTRL_SAVED, SAMPLE, ptr, shadow
 from params import *
-from plant import Plant
+from plant import Plant, Slaves, tidy
 from sim import run
 
 try:
@@ -60,8 +60,9 @@ def test_unreadable_zone_keeps_its_devices(loop):
     assert not loop.events('doubt') and np.abs(rh[-60:, 1] - 84).max() < 2
 
 
-def test_saved_state_survives_power_loss(loop):
-    """掉电 3 小时：设定值、偏差估计和模型系数均保留，估计的方差相应增大；恢复运行后无误报警"""
+@pytest.mark.parametrize('minutes', [2, 180])
+def test_saved_state_survives_power_loss(loop, minutes):
+    """掉电 2 min 和 3 h：设定值、偏差估计和模型系数均保留，估计的方差相应增大；停机 3 min 以上时逐区校准。恢复运行后无误报警"""
     m = loop.m
     m.c['plan'][0, 0], m.k['b'] = (0, 17, 82), [0.5, -0.5, 1, 0]
     m.c['manual'][0, 3, 6], m.c['until'][0, 3, 6] = 0, loop.p.t + 1000
@@ -70,7 +71,7 @@ def test_saved_state_survives_power_loss(loop):
     L.gh_ctrl_save(ptr(m.c), ptr(s[0]))
     L.gh_check_save(ptr(m.k), ptr(s[1]))
     old = m.c.copy(), m.k.copy()
-    for _ in range(180):                                                 # 控制器停止运行，设备保持原开度
+    for _ in range(minutes):                                             # 控制器停止运行，设备保持原开度
         loop.p.step(loop.slaves.u)
     m.c[:], m.k[:] = np.zeros(1, CTRL), np.zeros(1, CHECK)
     assert L.gh_ctrl_load(ptr(m.c), ptr(s[0])) and L.gh_check_load(ptr(m.k), ptr(s[1]))
@@ -79,9 +80,12 @@ def test_saved_state_survives_power_loss(loop):
     for x in ('b', 'bc', 'coef', 'P', 'C', 'mean', 'var', 'usual', 'seen'):
         assert np.array_equal(m.k[x], old[1][x]), x
     loop.run(1)
-    assert m.k['C'][0, 0, 0, 0] == pytest.approx(old[1]['C'][0, 0, 0, 0] + 0.9 / 720 * 182, rel=1e-3)
+    C = 10 if minutes > 3 else old[1]['C'][0, :, 0, 0]
+    assert m.k['C'][0, :, 0, 0] == pytest.approx(C + 0.9 / 720 * (minutes + 2), rel=1e-3)
+    loop.log.clear()
     rh = loop.run(300)
     assert not loop.events('doubt') and np.abs(rh[-60:, 1] - 82).max() < 2
+    assert sorted(z for _, z, _ in loop.events('check')) == ([1, 2, 3, 4] if minutes > 3 else [])
 
 
 @pytest.mark.parametrize('bad', [('version', 9), ('slots', 0), ('slots', 7), ('I', np.nan), ('b', np.nan), ('C', np.inf)])
@@ -250,6 +254,223 @@ def test_asked_zone_is_visited_first(loop):
     loop.m.k['asked'] = 0b1000
     loop.run(15)
     assert loop.events('check')[0][1] == 4 and loop.m.k['asked'][0] == 0
+
+
+# ---- 更换传感器与通信中断后的校准 ----
+def off(loop, z):
+    """z 区（1～4）偏差估计的误差，%RH，以小车传感器为基准"""
+    p = loop.p
+    return abs(loop.m.k['b'][0, z - 1] - (p.sensors.bias(p.i)[0, 0, z - 1] + p.shift[z - 1] - p.car.own[0]))
+
+
+def calibrated(loop, z, bias):
+    """使 z 区传感器偏差为 bias，并由用户请求校准 3 次，此后估计的方差较小"""
+    loop.p.shift[z - 1] = bias
+    for _ in range(3):
+        loop.m.k['asked'] = 1 << z - 1
+        loop.run(15)
+    assert off(loop, z) < 1 and loop.m.k['C'][0, z - 1, 0, 0] < 0.2
+    loop.log.clear()
+
+
+def cut(loop, minutes):
+    """控制器停止读取总线 minutes 分钟，设备保持原开度，小车照常运行"""
+    for _ in range(minutes):
+        r = loop.p.step(loop.slaves.u)
+        loop.result = tidy(r) if r else loop.result
+
+
+def reboot(loop, minutes=0):
+    """控制器掉电，minutes 分钟后重新启动"""
+    s, m = np.zeros(1, CHECK_SAVED), loop.m
+    L.gh_check_save(ptr(m.k), ptr(s))
+    cut(loop, minutes)
+    m.k[:], loop.result = np.zeros(1, CHECK), None
+    assert L.gh_check_load(ptr(m.k), ptr(s))
+
+
+@pytest.mark.parametrize('zone', [1, 2, 3, 4])
+@pytest.mark.parametrize('minutes', [4, 5, 25])
+def test_replaced_sensor_is_calibrated(loop, zone, minutes):
+    """更换传感器：中断 3 min 以上，恢复后立即派车，一次校准即修正到位；期间该区标记为待校准，不产生突变事件"""
+    calibrated(loop, zone, 6)
+    loop.p.shift[zone - 1], loop.slaves.mute[zone] = 0.8, loop.p.t + minutes
+    loop.run(minutes + 1)
+    t = loop.p.t - 1
+    assert loop.events('found')[0][:2] == (t, zone) and loop.goals()[-1] == (t, zone) and loop.state()['zones'][zone - 1]['doubt'] == 1
+    loop.run(60)
+    (at, z, d), = loop.events('check')
+    assert z == zone and at - t < 10 and abs(d['after'] - d['rh']) < 0.2 and not loop.events('doubt')
+    assert off(loop, zone) < 1 and loop.state()['zones'][zone - 1]['doubt'] == 0
+
+
+@pytest.mark.parametrize('minutes', [1, 2])
+def test_quick_replacement_counts_as_a_jump(loop, minutes):
+    """中断仅 1～2 min：不判定为通信中断，由突变检测发现后派车校准"""
+    calibrated(loop, 3, 6)
+    loop.p.shift[2], loop.slaves.mute[3] = 0.8, loop.p.t + minutes
+    loop.run(25)
+    assert not loop.events('lost') and [z for _, z, _ in loop.events('doubt')] == [3] and [z for _, z, _ in loop.events('check')] == [3]
+    assert off(loop, 3) < 1
+
+
+def test_normal_sensor_after_interruption(loop):
+    """传感器未更换：恢复后仅校准一次，偏差估计基本不变"""
+    calibrated(loop, 3, 2)
+    before = loop.m.k['b'][0, 2]
+    loop.slaves.mute[3] = loop.p.t + 20
+    loop.run(120)
+    assert [z for _, z, _ in loop.events('check')] == [3] and not loop.events('doubt') and abs(loop.m.k['b'][0, 2] - before) < 1.2
+
+
+def test_whole_bus_interruption(loop):
+    """总线整体中断：恢复后逐区校准"""
+    for minutes in (10, 90):
+        loop.log.clear()
+        cut(loop, minutes)
+        loop.run(90)
+        assert sorted(z for _, z, _ in loop.events('check')) == [1, 2, 3, 4]
+
+
+def test_result_from_before_the_interruption(loop):
+    """2 区测量期间总线整体中断，并在此期间更换传感器：中断前的测量结果不予采用，恢复后重新校准"""
+    calibrated(loop, 2, 6)
+    loop.m.k['asked'] = 0b10
+    loop.run(1)
+    loop.run(loop.p.car.job['done'] - loop.p.t - 1)
+    loop.p.shift[1] = 0.8
+    cut(loop, 10)
+    assert loop.result
+    loop.run(60)
+    assert sorted(z for _, z, _ in loop.events('check')) == [1, 2, 3, 4] and off(loop, 2) < 1
+
+
+def test_replaced_while_power_is_off(loop):
+    """控制器断电 10 min，期间更换传感器：启动 30 min 后逐区校准"""
+    calibrated(loop, 2, 7)
+    loop.p.shift[1] = 0.8
+    reboot(loop, 10)
+    loop.run(70)
+    assert sorted(z for _, z, _ in loop.events('check')) == [1, 2, 3, 4] and off(loop, 2) < 1
+
+
+def test_loose_contact_does_not_wear_the_car(loop):
+    """2 区接触不良，每 20 min 中断 4 min，持续 12 h：小车不反复前往；通信稳定 30 min 后校准一次"""
+    for _ in range(36):
+        loop.slaves.mute[2] = loop.p.t + 4
+        loop.run(20)
+    assert sum(z == 2 for _, z in loop.goals()) <= 2 and len(loop.events('found')) == 36
+    end = loop.p.t
+    loop.run(30)
+    assert any(t >= end and z == 2 for t, z, _ in loop.events('check')) and loop.state()['zones'][1]['doubt'] == 0
+
+
+def test_replaced_soon_after_an_interruption(loop):
+    """通信中断恢复后不久更换传感器：残差表明传感器已改变，无需等待通信稳定"""
+    calibrated(loop, 2, 6)
+    loop.slaves.mute[2] = loop.p.t + 20
+    loop.run(40)
+    loop.log.clear()
+    loop.p.shift[1], loop.slaves.mute[2] = 0.8, loop.p.t + 5
+    loop.run(22)
+    assert [z for _, z, _ in loop.events('check')] == [2] and off(loop, 2) < 1
+
+
+def test_reading_at_its_limit(loop):
+    """传感器偏高 9 %RH，洒水后读数达到上限 100 %RH：期间的测量结果不改变偏差估计，离开上限后重新校准"""
+    calibrated(loop, 2, 9)
+    loop.slaves.act('splash', 2, 25)
+    top = 0
+    while loop.p.read['RH'][1] < 100:
+        loop.run(1)
+    loop.m.k['asked'] = 0b10
+    for _ in range(120):
+        top += loop.p.read['RH'][1] >= 100
+        loop.run(1)
+        assert off(loop, 2) < 1.5
+    assert top > 5 and sum(z == 2 for _, z in loop.goals()) == 2 and [z for _, z, _ in loop.events('check')] == [2]
+    assert loop.state()['zones'][1]['doubt'] == 0
+
+
+def test_reading_stuck_at_its_limit(loop, monkeypatch):
+    """传感器受潮，读数固定为 100 %RH：小车立即前往核实，偏差估计为读数与实测值之差，此后每 12 h 复测一次；读数恢复后重新校准"""
+    calibrated(loop, 2, 1)
+    inputs, wet = Slaves.inputs, {2}
+
+    def read(self, a):
+        b = inputs(self, a)
+        return b[:2] + (10000).to_bytes(2, 'big') + b[4:] if a in wet else b
+    monkeypatch.setattr(Slaves, 'inputs', read)
+    t = loop.p.t
+    loop.run(30)
+    (at, z, d), = loop.events('check')
+    assert z == 2 and at - t < 12 and d['after'] == pytest.approx(d['rh'], abs=0.5) and d['rh'] > 10
+    loop.run(DAY)
+    assert 1 <= sum(z == 2 for _, z, _ in loop.events('check')) - 1 <= 2
+    wet.clear()
+    loop.run(60)
+    assert off(loop, 2) < 1 and loop.state()['zones'][1]['doubt'] == 0
+
+
+@pytest.mark.parametrize('car', [True, False], ids=['小车在线', '小车离线'])
+def test_unnoticed_change_is_fixed_by_one_calibration(loop, car):
+    """控制器重启时传感器偏差改变，停机不足 3 min，无法察觉：用户派车校准一次即修正到位。小车离线时由模型逐步修正，1 天后误差由 6.8 %RH 降至 4 %RH 以下"""
+    calibrated(loop, 2, -6)
+    reboot(loop)
+    loop.p.shift[1] = 0.8
+    if car:
+        loop.run(2)
+        loop.m.k['asked'] = 0b10
+        loop.run(12)                                                     # 用户请求的校准不受启动后 30 min 内不派车的限制
+        assert [z for _, z, _ in loop.events('check')] == [2] and off(loop, 2) < 1
+    else:
+        loop.slaves.mute[2] = loop.p.t + 5
+        loop.run(DAY, car=False)
+        assert not loop.goals() and off(loop, 2) < 4
+
+
+def test_silent_zone_does_not_hold_the_car(loop):
+    """2 区突变后通信中断 4 h：小车不前往该区，其他分区的请求照常完成；通信恢复后立即校准 2 区"""
+    loop.p.shift[1] = 6
+    while not loop.events('doubt'):
+        loop.run(1)
+    loop.slaves.mute[2], loop.m.k['asked'] = loop.p.t + 240, 0b1100
+    loop.run(1)
+    loop.log.clear()
+    loop.run(235)
+    assert [z for _, z, _ in loop.events('check')] == [4, 3] or [z for _, z, _ in loop.events('check')] == [3, 4]
+    assert sum(z == 2 for _, z in loop.goals()) == 0
+    loop.run(15)
+    assert loop.events('check')[-1][1] == 2 and off(loop, 2) < 1
+
+
+def test_car_goes_home_after_restart(loop):
+    """小车外出时控制器重启：原任务丢失，启动 30 min 后令小车返回充电点"""
+    loop.m.k['asked'] = 0b1000
+    loop.run(4)
+    reboot(loop)
+    loop.run(40)
+    assert loop.goals()[-1][1] == 0 and loop.p.car.at(loop.p.t)[::2] == (0.0, 'dock')
+
+
+def test_changed_sensor_same_as_python(monkeypatch):
+    """突变后 20 min 偏差再次改变，处于报警抑制期内而未被发现：下一次现场测量时，Python 版与 C 版均以本次测量为准"""
+    from sensors import Sensors
+    was = Sensors.bias
+
+    def bias(self, i):
+        b, f = was(self, i), self.fault
+        b[0, np.arange(len(f['jz'])), f['jz']] += 10 * (i >= f['jt'] + 20)
+        return b
+    monkeypatch.setattr(Sensors, 'bias', bias)
+    seen, learn = [], ccore.JointCar.learn
+
+    def spy(self, k, z, m, model):
+        seen.append((m[0] - self.b[0, k, z]) ** 2 / (self.C[0, 0, k, z] + self.R))
+        learn(self, k, z, m, model)
+    monkeypatch.setattr(ccore.JointCar, 'learn', spy)
+    g = shadow([1, 2], days=4, skip=1)
+    assert max(seen) > 25 and g['b'] < 2e-3 and g['bc'] < 0.05 and g['alarm'] == 0 and g['go'] <= 2
 
 
 # ---- Modbus 帧 ----

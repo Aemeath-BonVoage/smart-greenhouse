@@ -1,0 +1,15 @@
+# 实物 ESP32 开发板的配置，与 sdkconfig.defaults 叠加使用，见 esp.py 的 build --board
+CONFIG_GH_BOARD_ESP32=y
+CONFIG_ETH_USE_OPENETH=n
+
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_ESP_INT_WDT_TIMEOUT_MS=300
+
+# 仅作为客户端连接个人版加密的网络，不编译热点和企业认证功能
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+
+# 接入实际大棚时启用：网络对时，RS485 收发方向控制，传感器的波特率
+# CONFIG_GH_CLOCK_SNTP=y
+# CONFIG_GH_BUS_DE=4
+# CONFIG_GH_BUS_BAUD=9600

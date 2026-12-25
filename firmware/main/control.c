@@ -41,7 +41,7 @@ static void obey(void)                      // 执行队列中的全部指令
 #ifdef HANG_AT
 static void nothing(void *arg) { (void)arg; }
 
-static void hang(void)                      // 另启动周期 1 ms 的定时器，使复位时刻必有中断挂起，见 board.c 的 quiet_lines
+static void hang(void)                      // 另启动周期 1 ms 的定时器，使复位时刻必有中断挂起，见 board_qemu.c 的 quiet_lines
 {
     esp_timer_handle_t h;
     const esp_timer_create_args_t a = {.callback = nothing};

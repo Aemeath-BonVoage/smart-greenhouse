@@ -37,7 +37,7 @@ typedef struct {                            // 校准结果，供控制与显示
     uint32_t t;
     float b[GH_Z], bc[GH_Z];                // 湿度、CO2 的偏差估计，%RH、ppm
     float sd[GH_Z];                         // 湿度偏差估计的标准差，%RH
-    uint32_t doubt;                         // 按位：读数突变、待小车核实的分区
+    uint32_t doubt;                         // 按位：读数突变或通信恢复后，待小车核实的分区
 } gh_fix;
 
 // ---- 控制 ----
@@ -100,7 +100,10 @@ typedef struct {
     float hy[GH_HIST][GH_Z], hc[GH_HIST][GH_Z];     // 湿度、CO2 读数缓存，用于与小车测量值比较
     uint32_t ht[GH_HIST], hok[GH_HIST];
     uint32_t quiet[GH_Z];                   // 报警抑制的截止时刻，以 age 计
+    uint32_t rest[GH_Z];                    // 通信恢复后，该时刻起方可派车，以 age 计
+    uint32_t top[GH_Z];                     // 读数处于上限时，最近一次现场测量的时刻，以 age 计，0 表示无
     uint32_t age, t;                        // 启动后的运行时长，min；上一次计算的时间
+    uint32_t alive;                         // 启动前最后一次运行的时间，用于计算停机时长
     uint32_t started, asked;                // asked 按位：用户请求校准的分区
     float th;                               // 派车阈值，湿度偏差估计的方差
     float x;                                // 小车位置，距充电点的距离 m

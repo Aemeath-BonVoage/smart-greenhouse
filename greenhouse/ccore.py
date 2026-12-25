@@ -41,7 +41,8 @@ CTRL = np.dtype([('plan', SLOT, 6), ('slots', 'u4'), ('T_set', 'f4'), ('RH_set',
 CHECK = np.dtype([('b', 'f4', z4), ('bc', 'f4', z4), ('C', 'f4', (Z, 4, 4)), ('P', 'f4', z4), ('coef', 'f4', (Z, 3)), ('H', 'f4', z4), ('S', 'f4', (Z, 3)),
                   ('mean', 'f4', z4), ('var', 'f4', z4), ('usual', 'f4', z4), ('seen', 'u4', z4),
                   ('resid', 'f4', (15, Z)), ('good', 'u4', z4), ('hy', 'f4', (32, Z)), ('hc', 'f4', (32, Z)),
-                  ('ht', 'u4', 32), ('hok', 'u4', 32), ('quiet', 'u4', z4), ('age', 'u4'), ('t', 'u4'), ('started', 'u4'), ('asked', 'u4'),
+                  ('ht', 'u4', 32), ('hok', 'u4', 32), ('quiet', 'u4', z4), ('rest', 'u4', z4), ('top', 'u4', z4),
+                  ('age', 'u4'), ('t', 'u4'), ('alive', 'u4'), ('started', 'u4'), ('asked', 'u4'),
                   ('th', 'f4'), ('x', 'f4'), ('goal', 'i4'), ('goal_t', 'u4'), ('goal_id', 'u4'), ('hold_t', 'u4')])
 GFIX = np.dtype([('t', 'u4'), ('b', 'f4', z4), ('bc', 'f4', z4), ('sd', 'f4', z4), ('doubt', 'u4')])
 CTRL_SAVED = np.dtype([('version', 'u4'), ('t', 'u4'), ('slots', 'u4'), ('plan', SLOT, 6), ('until', 'u4', (Z, 8)), ('light', 'f4', z4), ('manual', 'f4', (Z, 8)),

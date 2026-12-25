@@ -103,20 +103,22 @@ class Loop:
         return [(t, d['zone']) for t, topic, d in self.log if topic == 'car/goal']
 
 
-# 历史数据中预设的事件：(距今天数, 当日第几分钟, 类型, 分区, 持续分钟数, 偏差突变量)，距今天数为 0 表示今天
+# 历史数据中预设的事件：(距今天数, 当日第几分钟, 类型, 分区, 持续分钟数, 偏差突变量)，距今天数为 0 表示今天。类型见 plant.Slaves.act
 STORY = [(6, 10 * 60 + 20, 'door', 1, 40, 0), (5, 14 * 60 + 5, 'splash', 4, 25, 0), (4, 9 * 60 + 30, 'jump', 3, 0, 6), (3, 20 * 60 + 10, 'mute', 2, 25, 0),
-         (2, 13 * 60, 'door', 1, 30, 0), (1, 16 * 60 + 40, 'splash', 2, 20, 0)]
+         (2, 10 * 60, 'swap', 3, 5, 0), (2, 13 * 60, 'door', 1, 30, 0), (1, 16 * 60 + 40, 'splash', 2, 20, 0)]
+# 演示用的传感器漂移：9 天内湿度累计偏高 2.4～3.5 %RH，CO2 偏高 80～130 ppm，此后保持不变。湿度传感器在高湿环境中读数偏高，依据见 docs/model.md
+DRIFT = dict(b0=(0, 0.3, -0.9, -0.3), b_end=(2.4, 3.5, 2.4, 2.5), c_end=(90, 130, 80, 110), t0=0, dur=9)
 MINE = [(420, 18.0, 84.0), (1140, 14.5, 84.0)]                           # 演示用的设定计划：白天 18 ℃，夜间 14.5 ℃
 
 
-def history(seed=7, days=7, until=8 * 60, today=today(), summer=False, story=STORY):
+def history(seed=7, days=7, until=8 * 60, today=today(), summer=False, story=STORY, drift=None):
     """生成 days 天前至今天第 until 分钟的历史数据，由电脑端控制器执行控制。返回：
 
     plant 为运行至该时刻的被控对象，u 为设备开度；said 为期间发出的消息 [(主题, 内容)…]；
     learned 为控制器保存的设定值和偏差估计，可直接写入 ESP32 的 Flash；
     car 为小车轨迹 [(时间, 位置, 速度, 状态, 分区, 任务编号)…]，行驶时每 6 s 一条
     """
-    q = Loop(Plant(seed, days=days + 21, summer=summer, faults=False, base=today - days * DAY))
+    q = Loop(Plant(seed, days=days + 21, summer=summer, faults=False, base=today - days * DAY, drift=drift))
     for k, slot in enumerate(MINE):
         q.m.c['plan'][0, k] = slot
     q.m.c['slots'] = len(MINE)
@@ -132,11 +134,7 @@ def history(seed=7, days=7, until=8 * 60, today=today(), summer=False, story=STO
             if not car or car[-1][3] != doing or v:
                 car.append((round(t + j / 10, 1), round(float(x), 2), round(float(v), 2), doing, *((q.p.car.job or {}).get(k, 0) for k in ('zone', 'id'))))
         if t in what:
-            kind, zone, minutes, value = what[t]
-            if kind == 'mute':
-                q.slaves.mute[zone] = t + minutes
-            else:
-                q.p.play(kind, zone, minutes, value)
+            q.slaves.act(*what[t])
     q.run(days * DAY + until, watch=watch)
     form = dict(control=(ccore.CTRL_SAVED, q.m.L.gh_ctrl_save, q.m.c), check=(CHECK_SAVED, q.m.L.gh_check_save, q.m.k))
     learned = {}

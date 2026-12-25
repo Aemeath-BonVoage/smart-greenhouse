@@ -24,6 +24,13 @@ class Sensors:
             b[1] = f['c_end'] * slow
         return b
 
+    def renew(self, z):
+        """更换 z 区（自 0 起）的湿度传感器：清除该区湿度的初始偏差、漂移和突变，CO2 漂移不变"""
+        f = self.fault
+        if f:
+            f['b0'][:, z] = f['b_end'][:, z] = 0
+            f['jump'] = np.where(f['jz'] == z, 0, f['jump'])
+
     def read(self, i, house):
         """返回字典：rh、C 为真值，y、yT、yC、soil 为读数，bias 为偏差真值"""
         e, b = self.noise[i % len(self.noise)], self.bias(i)

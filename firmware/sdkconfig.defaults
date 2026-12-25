@@ -16,6 +16,8 @@ CONFIG_LWIP_IPV6=n
 # 任务阻塞超过 10 s 时自动复位
 CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+# 中断看门狗的默认时限为 300 ms。电脑负载较高时 QEMU 可能暂停运行数百毫秒，因此放宽至 3 s，避免误复位
+CONFIG_ESP_INT_WDT_TIMEOUT_MS=3000
 
 # 网络相关任务固定于 0 号核，1 号核仅运行总线、校准和控制任务
 CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y

@@ -34,6 +34,8 @@ void store_init(void)
         text(f, "user", conf.user, sizeof conf.user);
         text(f, "password", conf.password, sizeof conf.password);
         nvs_get_u16(f, "port", &conf.port);
+        text(f, "ssid", conf.ssid, sizeof conf.ssid);
+        text(f, "key", conf.key, sizeof conf.key);
         nvs_close(f);
     }
     ESP_LOGI("store", "棚号 %s，服务器 %s:%u", conf.id, conf.host, conf.port);

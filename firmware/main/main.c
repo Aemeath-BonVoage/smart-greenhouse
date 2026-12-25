@@ -10,7 +10,8 @@ const char *boot_why;
 static const char *reset_why(void)
 {
     switch (esp_reset_reason()) {
-    case ESP_RST_POWERON: return "power";
+    case ESP_RST_POWERON:
+    case ESP_RST_BROWNOUT: return "power";
     case ESP_RST_TASK_WDT:
     case ESP_RST_INT_WDT:
     case ESP_RST_WDT: return "watchdog";
@@ -30,6 +31,9 @@ void app_main(void)
     configASSERT(q_check && q_control && q_fix && q_output && q_result && q_command && g_close);
     store_init();
     log_init();
+#if CONFIG_GH_CLOCK_SNTP
+    clock_init(log_time());
+#endif
     net_init();
     boot_why = update_boot();
     if (!boot_why) boot_why = reset_why();
