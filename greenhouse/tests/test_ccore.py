@@ -365,6 +365,35 @@ def test_loose_contact_does_not_wear_the_car(loop):
     assert any(t >= end and z == 2 for t, z, _ in loop.events('check')) and loop.state()['zones'][1]['doubt'] == 0
 
 
+@pytest.mark.parametrize('wait', [3, 10, 25, 40])
+@pytest.mark.parametrize('case', ['启动', '更换', '中断', '突变'])
+def test_jump_while_alarms_are_held(loop, case, wait):
+    """启动、更换传感器、总线中断或突变报警后的抑制期内，偏差再次突变：抑制期结束时由残差核对发现，重新校准"""
+    calibrated(loop, 2, 1)
+    if case == '启动':
+        reboot(loop, 1)
+    elif case == '更换':
+        loop.p.shift[1], loop.slaves.mute[2] = 0.8, loop.p.t + 5
+        loop.run(5)
+    elif case == '中断':
+        cut(loop, 10)
+    else:
+        loop.p.shift[1] += 4
+    loop.run(wait)
+    loop.p.shift[1] += 7
+    loop.run(65)
+    assert off(loop, 2) < (3 if wait == 3 else 1.5)                      # 等待 3 min 时突变可能落在测量时段内，剩余误差接近检测界限
+
+
+@pytest.mark.parametrize('kind,minutes,alarms', [('door', 60, 2), ('splash', 20, 1)])
+def test_real_change_is_checked_once(loop, kind, minutes, alarms):
+    """湿度的实际变化：每次报警仅校准一次，抑制期结束时不重复派车。开门 1 h，开门和关门各报警一次；洒水 20 min，报警一次"""
+    calibrated(loop, 2, 1)
+    loop.p.play(kind, 2, minutes)
+    loop.run(150)
+    assert [z for _, z, _ in loop.events('doubt')] == [2] * alarms and [z for _, z, _ in loop.events('check')] == [2] * alarms and off(loop, 2) < 1
+
+
 def test_replaced_soon_after_an_interruption(loop):
     """通信中断恢复后不久更换传感器：残差表明传感器已改变，无需等待通信稳定"""
     calibrated(loop, 2, 6)
@@ -454,13 +483,13 @@ def test_car_goes_home_after_restart(loop):
 
 
 def test_changed_sensor_same_as_python(monkeypatch):
-    """突变后 20 min 偏差再次改变，处于报警抑制期内而未被发现：下一次现场测量时，Python 版与 C 版均以本次测量为准"""
+    """突变后 1 h 起，偏差在 4 h 内缓慢增大 10 %RH，不触发突变报警：下一次现场测量时，Python 版与 C 版均以本次测量为准"""
     from sensors import Sensors
     was = Sensors.bias
 
     def bias(self, i):
         b, f = was(self, i), self.fault
-        b[0, np.arange(len(f['jz'])), f['jz']] += 10 * (i >= f['jt'] + 20)
+        b[0, np.arange(len(f['jz'])), f['jz']] += 10 * np.clip((i - f['jt'] - 60) / 240, 0, 1)
         return b
     monkeypatch.setattr(Sensors, 'bias', bias)
     seen, learn = [], ccore.JointCar.learn

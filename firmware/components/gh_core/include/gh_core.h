@@ -99,9 +99,10 @@ typedef struct {
     uint32_t good[GH_Z];                    // 按位：15 分钟窗口内读数有效的分钟
     float hy[GH_HIST][GH_Z], hc[GH_HIST][GH_Z];     // 湿度、CO2 读数缓存，用于与小车测量值比较
     uint32_t ht[GH_HIST], hok[GH_HIST];
-    uint32_t quiet[GH_Z];                   // 报警抑制的截止时刻，以 age 计
+    uint32_t quiet[GH_Z];                   // 突变报警抑制期的截止时刻，以 age 计，0 表示已结束并核对
     uint32_t rest[GH_Z];                    // 通信恢复后，该时刻起方可派车，以 age 计
     uint32_t top[GH_Z];                     // 读数处于上限时，最近一次现场测量的时刻，以 age 计，0 表示无
+    float dev[GH_Z];                        // 最近一次现场校准时，残差与偏差估计之差，%RH
     uint32_t age, t;                        // 启动后的运行时长，min；上一次计算的时间
     uint32_t alive;                         // 启动前最后一次运行的时间，用于计算停机时长
     uint32_t started, asked;                // asked 按位：用户请求校准的分区
