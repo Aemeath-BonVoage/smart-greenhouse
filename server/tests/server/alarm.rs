@@ -261,6 +261,26 @@ async fn broker_loss_or_silent_restart_counts_as_offline() {
 }
 
 #[tokio::test]
+async fn controller_without_data_counts_as_offline() {
+    let r = Rig::new().await;
+    let online = async || r.get("/api/state").await["online"]["esp32"] == true;
+    r.run(0, 0, |_| {});
+    r.app.hub.tick(after(3600)); // 仿真可以暂停，不判定离线
+    assert!(online().await);
+
+    r.hear("online/sim", "0");
+    r.app.hub.tick(after(170));
+    assert!(online().await);
+    r.app.hub.tick(after(181)); // 在线标记仍为 1，但持续无数据
+    assert!(!online().await);
+    r.app.hub.tick(after(250));
+    assert_eq!(r.alarms().await[0]["kind"], "offline");
+
+    r.run(1, 6, |_| {}); // 恢复上报后自动转为在线，报警随之结束
+    assert!(online().await && r.alarms().await[0]["end"] == T + 6);
+}
+
+#[tokio::test]
 async fn offline_house_without_data_uses_current_time() {
     let r = Rig::new().await;
     r.hear("online/esp32", "0");
@@ -352,6 +372,21 @@ async fn overview_shows_active_and_unacknowledged_alarms() {
     assert_eq!((now().await, count().await), (vec![3, 2], json!(1)));
     assert_eq!(ids(&r.get("/api/alarms?limit=2").await), [3, 2]);
     assert_eq!(ids(&r.get("/api/alarms?limit=2&before=2").await), [1]);
+}
+
+#[tokio::test]
+async fn resolved_hints_need_no_acknowledgement() {
+    let r = Rig::new().await;
+    let off = |x: f64| move |m: &mut Value| m["zones"][2]["RH"] = (m["zones"][2]["RHfix"].as_f64().unwrap() + x).into();
+    let look = async || (len(&r.get("/api/state").await["alarms"]), r.get("/api/houses").await[0]["alarms"].clone());
+    r.run(0, 29, off(6.0));
+    let all = r.alarms().await;
+    assert!(all.len() == 1 && all[0]["kind"] == "bias" && all[0]["level"] == 0 && all[0]["zone"] == 3, "{all:?}");
+    assert_eq!(look().await, (1, json!(1)));
+    r.run(30, 40, off(0.8)); // 更换传感器并校准后恢复正常
+    let all = r.alarms().await;
+    assert!(all.len() == 1 && !all[0]["end"].is_null() && all[0]["seen"].is_null()); // 记录仍可查询
+    assert_eq!(look().await, (0, json!(0)));
 }
 
 #[tokio::test]

@@ -88,7 +88,8 @@ async fn expired_minute_data_is_removed() {
 #[tokio::test]
 async fn trimming_does_not_block_writes() {
     let r = Rig::new().await;
-    r.sql(&format!("WITH n(t) AS (SELECT 0 UNION ALL SELECT t + 1 FROM n WHERE t < 144000) INSERT INTO minute (house, t) SELECT '1', {T} - 200000 + t FROM n"));
+    let now = greenhouse_server::minute_now();
+    r.sql(&format!("WITH n(t) AS (SELECT 0 UNION ALL SELECT t + 1 FROM n WHERE t < 144000) INSERT INTO minute (house, t) SELECT '1', {now} - 200000 + t FROM n"));
     for zone in 1..=4 {
         r.sql(&format!("INSERT INTO zone_minute (house, zone, t, temp, heat) SELECT '1', {zone}, t, 16.5, 0.5 FROM minute"));
     }
@@ -97,7 +98,7 @@ async fn trimming_does_not_block_writes() {
     let (mut worst, mut n) = (Duration::ZERO, 0);
     while !work.is_finished() {
         let start = Instant::now();
-        r.hear("state", state(T + n));
+        r.hear("state", state(now + n));
         worst = worst.max(start.elapsed());
         n += 1;
         tokio::time::sleep(Duration::from_millis(2)).await;
@@ -152,6 +153,7 @@ async fn health_check_and_response_headers() {
         assert_eq!(a.status().as_u16(), code, "{path}");
         let h = a.headers();
         assert!(h["x-content-type-options"] == "nosniff" && h["x-frame-options"] == "DENY" && h["referrer-policy"] == "no-referrer", "{path}");
+        assert_eq!(h["cache-control"], "no-cache", "{path}");
         if path.starts_with("/api") && code >= 400 {
             assert!(r.call(method, &path.replace("无效", "%E6"), "").await.1["why"].is_string(), "{path}");
         }

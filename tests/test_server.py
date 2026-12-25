@@ -63,14 +63,16 @@ def free():
 
 
 class Rig:
-    """独立的 Mosquitto 和后端实例，可单独终止其中之一。more 为后端的附加参数；real 表示使用局域网部署配置，启用密码认证"""
-    def __init__(self, folder, port=18830, http=18081, more=(), real=False):
+    """独立的 Mosquitto 和后端实例，可单独终止其中之一。more 为后端的附加参数；real 表示使用局域网部署配置，启用密码认证；
+    keep 表示测试程序采用持久会话，MQTT 服务器重启后不遗漏消息"""
+    def __init__(self, folder, port=18830, http=18081, more=(), real=False, keep=False):
         self.folder, self.port, self.http, self.more, self.token, self.jobs = folder, port, http, more, None, {}
         self.conf = folder / 'mosquitto.conf'
-        self.conf.write_text(f'listener {port} 127.0.0.1\nallow_anonymous true\npersistence false\nmax_queued_messages 0\n', encoding='utf-8')
-        self.c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='rig')
+        self.conf.write_text(f'listener {port} 127.0.0.1\nallow_anonymous true\npersistence {str(keep).lower()}\nautosave_interval 1\nmax_queued_messages 0\n', encoding='utf-8')
+        self.c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='rig', clean_session=not keep)
         if real:
-            self.conf.write_text((ROOT / 'deploy/real.conf').read_text(encoding='utf-8').replace('listener 1883\n', f'listener {port} 127.0.0.1\n'), encoding='utf-8')
+            conf = (ROOT / 'deploy/real.conf').read_text(encoding='utf-8').replace('listener 1883\n', f'listener {port} 127.0.0.1\n')
+            self.conf.write_text(conf.replace('autosave_interval 60\n', 'autosave_interval 1\n'), encoding='utf-8')       # 仿真时间加速，会话的保存间隔相应缩短
             user, password = os.environ['GH_MQTT_USER'], os.environ['GH_MQTT_PASSWORD']
             subprocess.run([Path(SET['mosquitto']).with_name('mosquitto_passwd'), '-b', '-c', str(folder / 'passwords'), user, password], check=True, capture_output=True)
             self.c.username_pw_set(user, password)

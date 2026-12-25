@@ -87,9 +87,9 @@ pub fn router(app: Arc<App>, web: &std::path::Path) -> Router {
         .with_state(app)
 }
 
-/// 安全响应头：禁止推测内容类型，禁止被其他网站嵌入，不向其他网站发送 Referer
+/// 公共响应头：禁止推测内容类型，禁止被其他网站嵌入，不向其他网站发送 Referer；每次使用缓存前须向服务器确认，部署新版本后刷新即生效
 async fn guard(mut r: Response) -> Response {
-    for (k, v) in [("x-content-type-options", "nosniff"), ("x-frame-options", "DENY"), ("referrer-policy", "no-referrer")] {
+    for (k, v) in [("x-content-type-options", "nosniff"), ("x-frame-options", "DENY"), ("referrer-policy", "no-referrer"), ("cache-control", "no-cache")] {
         r.headers_mut().insert(HeaderName::from_static(k), HeaderValue::from_static(v));
     }
     r

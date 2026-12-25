@@ -51,6 +51,7 @@ pub enum Sim {
     Splash { zone: u32, minutes: u32 },
     Jump { zone: u32, value: f64 },
     Mute { zone: u32, minutes: u32 },
+    Swap { zone: u32, minutes: u32 },
 }
 
 pub fn read<T: DeserializeOwned>(body: Value) -> Reply<T> {

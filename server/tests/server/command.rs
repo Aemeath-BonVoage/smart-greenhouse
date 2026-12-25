@@ -153,6 +153,7 @@ async fn simulation_commands() {
         json!({"type": "splash", "zone": 2, "minutes": 3}),
         json!({"type": "jump", "zone": 3, "value": -8.0}),
         json!({"type": "mute", "zone": 4, "minutes": 9}),
+        json!({"type": "swap", "zone": 1, "minutes": 5}),
     ] {
         assert_eq!(r.post("/api/sim", ok.clone()).await, (204, Value::Null));
         assert_eq!(r.sent(), [("1/sim".to_string(), ok)]);

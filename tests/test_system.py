@@ -61,7 +61,7 @@ def test_a_normal_day(house):
     house.run(120)
     h = house.whole(120)
     assert {e['zone'] for e in house.get('events') if e['type'] == 'check'} == {1, 2, 3, 4}
-    assert house.get('state')['info']['version'] == '1.0.0'
+    assert house.get('state')['info']['version'] == '1.0.1'
     assert max(abs(a - b) for a, b in zip(h['RHfix'][-20:], h['truth']['RH'][-20:])) < 3
     day, = house.get(f'days?from={DATE // 1440}&to={DATE // 1440}')
     assert day['zones'][0]['minutes'] in (120, 121) and 0.5 < day['zones'][0]['hours'][0] < 2

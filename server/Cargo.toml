@@ -1,6 +1,6 @@
 [package]
 name = "greenhouse-server"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "智慧大棚后端：接收 MQTT 数据并写入数据库，推送至客户端，将客户端指令转发至控制器"
 license = "MIT"

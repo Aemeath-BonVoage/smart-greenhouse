@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 const MOST: usize = 64; // 大棚数量上限，防止异常消息使数据无限增长
 const BACK: u32 = 60; // 仿真时间回退达到该值时判定为重新启动，min
+const SILENT: Duration = Duration::from_secs(180); // 控制器在线但持续无数据的时限
 const GRUMBLES: u32 = 20; // 每分钟写入日志的异常消息条数上限
 
 /// 控制器、巡检小车与仿真程序的在线状态
@@ -32,6 +33,8 @@ struct House {
     settings: Settings,
     online: Online,
     away: Option<Instant>, // 控制器离线的起始时刻，在线时为 None
+    heard: Instant,        // 控制器最近一次上线或上报状态的时刻
+    silent: bool,          // 因持续无数据判定为离线
     state: Option<String>, // 最近一条 state 的原文
     last: Option<u32>,     // 最近一条 state 的时间
     info: Option<String>,
@@ -57,6 +60,8 @@ impl Hub {
                 settings: Settings::load(&h.id, &h.settings),
                 online: Online::default(),
                 away: Some(Instant::now()),
+                heard: Instant::now(),
+                silent: false,
                 last: h.state.as_deref().and_then(|s| Some(message::state(s).ok()?.t)),
                 state: h.state,
                 info: h.info,
@@ -144,7 +149,10 @@ impl Hub {
                 }
             }
             ("event", _) => self.event(id, text)?,
-            ("online/esp32", _) => self.online(h, Online { esp32: text == "1", ..h.online }),
+            ("online/esp32", _) => {
+                (h.heard, h.silent) = (Instant::now(), false);
+                self.online(h, Online { esp32: text == "1", ..h.online });
+            }
             ("online/car", _) => self.online(h, Online { car: text == "1", ..h.online }),
             ("online/sim", _) => {
                 let old = text == "2";
@@ -167,12 +175,29 @@ impl Hub {
         let settings = Settings::load(id, "{}");
         self.store.add_house(id, &json!(settings).to_string())?;
         log!("接入新大棚：{id}");
-        let (online, away) = (Online::default(), Some(Instant::now()));
-        houses.push(House { id: id.into(), settings, online, away, state: None, last: None, info: None, car: None, watch: Watch::default(), old: false });
+        let (online, heard) = (Online::default(), Instant::now());
+        houses.push(House {
+            id: id.into(),
+            settings,
+            online,
+            away: Some(heard),
+            heard,
+            silent: false,
+            state: None,
+            last: None,
+            info: None,
+            car: None,
+            watch: Watch::default(),
+            old: false,
+        });
         Ok(())
     }
 
     fn state(&self, h: &mut House, m: &State, text: &str) -> Result<(), Box<dyn Error>> {
+        h.heard = Instant::now();
+        if std::mem::take(&mut h.silent) {
+            self.online(h, Online { esp32: true, ..h.online });
+        }
         if h.online.sim && h.last.is_some_and(|last| m.t + BACK <= last) {
             log!("大棚 {} 的仿真已重新启动，清除上一次运行的数据", h.id);
             self.store.rewind(&h.id, m.t)?;
@@ -236,6 +261,11 @@ impl Hub {
     /// 每秒调用一次，判定控制器离线是否达到报警时长。按实际时间计时；now 由调用方传入，便于测试
     pub fn tick(&self, now: Instant) {
         for h in self.houses().iter_mut() {
+            // 现场掉电后，MQTT 服务器可能恢复控制器掉电前的在线标记，因此以每分钟上报的状态为准。仿真可以暂停，不适用
+            if h.online.esp32 && !h.online.sim && now.saturating_duration_since(h.heard) >= SILENT {
+                h.silent = true;
+                self.online(h, Online { esp32: false, ..h.online });
+            }
             let rule = &h.settings.alarms[&Kind::Offline];
             let wait = Duration::from_secs(60 * rule.minutes.unwrap_or(1) as u64);
             if rule.on

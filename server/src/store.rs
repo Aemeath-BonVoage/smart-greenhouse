@@ -21,6 +21,8 @@ const SENSE: &str = "temp, rh, co2, soil, rh_fix, co2_fix";
 const DEVICES: &str = "heat, fan, side_window, gas, shade, mist, lamp, drip";
 const TRUTH: &str = "true_temp, true_rh, true_co2, true_soil";
 const OUT: &str = "out_temp, out_rh, out_sun, set_temp, set_rh";
+/// 待用户处理的报警。传感器偏差报警为提示级，恢复后无需处理
+const UNSEEN: &str = "(seen IS NULL AND (ended IS NULL OR kind <> 'bias'))";
 
 /// 生成插入或更新语句。真值与读数先后到达，先到者新建一行，后到者补全；重复数据覆盖原值
 fn upsert(table: &str, keys: &str, columns: &str) -> String {
@@ -389,15 +391,15 @@ impl Store {
 
     /// 未恢复或未处理的报警，最多返回 200 条，未恢复的优先，其次为最近的
     pub fn live_alarms(&self, house: &str) -> Result<Vec<Alarm>> {
-        let mut all =
-            self.list("SELECT * FROM alarm WHERE house = ? AND (ended IS NULL OR seen IS NULL) ORDER BY ended IS NULL DESC, id DESC LIMIT 200", params![house], alarm)?;
+        let sql = format!("SELECT * FROM alarm WHERE house = ? AND (ended IS NULL OR {UNSEEN}) ORDER BY ended IS NULL DESC, id DESC LIMIT 200");
+        let mut all = self.list(&sql, params![house], alarm)?;
         all.sort_by_key(|a| -a.id);
         Ok(all)
     }
 
     /// 各大棚未处理的报警数量
     pub fn unseen(&self) -> Result<HashMap<String, u32>> {
-        Ok(self.list("SELECT house, COUNT(*) FROM alarm WHERE seen IS NULL GROUP BY house", &[], |r| Ok((r.get(0)?, r.get(1)?)))?.into_iter().collect())
+        Ok(self.list(&format!("SELECT house, COUNT(*) FROM alarm WHERE {UNSEEN} GROUP BY house"), &[], |r| Ok((r.get(0)?, r.get(1)?)))?.into_iter().collect())
     }
 
     // ---- 操作记录 ----
