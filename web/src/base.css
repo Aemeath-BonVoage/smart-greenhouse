@@ -56,6 +56,7 @@ a { color: var(--purple); }
 .glass::before, .pane::before {
   content: ""; position: absolute; inset: 0; z-index: 1; padding: 1.25px; border-radius: inherit; pointer-events: none;
   background: linear-gradient(135deg, #fff, rgb(255 255 255 / .2) 32%, rgb(255 255 255 / .12) 66%, rgb(255 255 255 / .95));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;      /* 内核 120 以下的写法 */
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
 }
 /* 面板：不透明度更高的玻璃材质，用于承载文字 */

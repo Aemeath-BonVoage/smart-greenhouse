@@ -21,6 +21,7 @@ export class Rover {
   private glide = new Glide(HOME)
   private ease = new Follow(HOME, 0.32)
   private mode: CarMode = 'dock'
+  private fresh = true
 
   constructor(scene: THREE.Object3D, m: Materials, halo: THREE.Texture) {
     const b = new Batch(), box = (w: number, h: number, d: number, r: number) => new RoundedBoxGeometry(w, h, d, 5, r)
@@ -66,7 +67,13 @@ export class Rover {
   }
 
   aim(x: number, mode: CarMode, now: number) {
-    this.glide.aim(toScene(x), now)
+    const to = toScene(x)
+    if (this.fresh) {                                            // 首次收到位置时直接到位，不从充电桩滑行过来
+      this.glide = new Glide(to)
+      this.ease.jump(to)
+      this.fresh = false
+    }
+    this.glide.aim(to, now)
     this.mode = mode
     this.lamp.color.set(LAMP[mode])
     this.lamp.emissive.set(LAMP[mode])

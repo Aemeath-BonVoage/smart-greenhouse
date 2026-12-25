@@ -9,6 +9,17 @@
 </head>
 <body>
   <div id="app"></div>
+  <!-- 内核版本低于 114 时提示更新，避免显示空白页。本段只能使用早期语法 -->
+  <script>
+    if (!('popover' in HTMLElement.prototype && window.CSS && CSS.supports('height', '1dvh'))) {
+      var version = /Chrome\/(\d+)/.exec(navigator.userAgent), box = document.createElement('div')
+      box.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:9;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px;background:#f3eef4;color:#2a2130;font:16px/1.7 sans-serif;text-align:center'
+      box.innerHTML = window.androidBridge
+        ? '<b style="font-size:20px">系统组件版本过低</b><p>本应用需要 Android System WebView 114 或更高版本' + (version ? '，当前为 ' + version[1] : '') + '。<br>请在应用商店中更新该组件后重新打开。</p>'
+        : '<b style="font-size:20px">浏览器版本过低</b><p>请使用 Chrome 114、Edge 114、Safari 17 或更高版本访问。</p>'
+      document.body.appendChild(box)
+    }
+  </script>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>
