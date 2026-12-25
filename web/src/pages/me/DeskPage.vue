@@ -40,14 +40,14 @@ function watchIt() {
   stage.view = 'zone'
   router.push('/')
 }
-/** 控制器启动 60 分钟后开始检测突变；某一分区检测到突变或恢复通信后，45 分钟内不再重复检测 */
-const WARM = 60, QUIET = 45
+/** 控制器启动、检测到突变或恢复通信后，45 分钟内不作突变检测，其间的变化在结束时才能发现 */
+const QUIET = 45
 const noJump = computed(() => {
   const now = house.now ?? 0, level = house.sensors[house.zone - 1]?.level, wait = (since: number, long: number) => Math.ceil(since + long - now)
   const boot = house.events.list.find(e => e.type === 'boot'), last = house.events.list.find(e => (e.type === 'doubt' || e.type === 'found') && e.zone === house.zone)
   if (level === 'lost') return '该分区通信中断，恢复后方可触发'
   if (level === 'old' || Math.abs(house.sensors[house.zone - 1]?.rh ?? 0) > 5) return '该分区传感器偏差过大，请先更换传感器'
-  if (boot && wait(boot.t, WARM) > 0) return `控制器启动 60 分钟后方可检测突变，还需 ${wait(boot.t, WARM)} 个仿真分钟`
+  if (boot && wait(boot.t, QUIET) > 0) return `控制器启动 45 分钟后方可检测突变，还需 ${wait(boot.t, QUIET)} 个仿真分钟`
   if (last && wait(last.t, QUIET) > 0) return `该分区 45 分钟内发生过突变或通信恢复，${wait(last.t, QUIET)} 个仿真分钟后可再次检测突变`
   return ''
 })

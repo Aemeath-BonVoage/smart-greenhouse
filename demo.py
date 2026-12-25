@@ -46,7 +46,7 @@ import pc                                                                # noqa:
 from plant import today                                                  # noqa: E402
 
 LOGS, DATA, URL, SERVER = ROOT / 'logs', ROOT / 'data', 'http://127.0.0.1:8080', ROOT / 'server/target/release/greenhouse-server.exe'
-START, AHEAD = 8 * 60, 60                                                # 演示从 8:00 开始。ESP32 启动 60 min 后才能检测突变，因此提前 60 min 接管并快速推进
+START, AHEAD = 8 * 60, 60                                                # 演示从 8:00 开始。ESP32 启动后 45 min 内不作突变检测，因此提前 60 min 接管并快速推进
 kernel = ctypes.WinDLL('kernel32', use_last_error=True)
 kernel.CreateJobObjectW.restype = ctypes.c_void_p
 
