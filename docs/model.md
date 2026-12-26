@@ -77,7 +77,7 @@ $$
 PI 控制器的比例增益 $`K_\mathrm{p}`$ 和积分时间 $`T_\mathrm{i}`$ 由阶跃试验和 [SIMC 规则](https://doi.org/10.1016/S0959-1524(02)00062-8) 计算得到（`controller.tune_pi`），不做人工试凑：
 
 $$
-K_\mathrm{p} = \frac{\tau}{K(\tau_\mathrm{c} + L)},\quad T_\mathrm{i} = \min\{\tau,\ 4(\tau_\mathrm{c} + L)\},\quad \tau_\mathrm{c} = 600\ \mathrm{s},\ L = 60\ \mathrm{s}
+K_\mathrm{p} = \frac{\tau}{K(\tau_\mathrm{c} + L)},\quad T_\mathrm{i} = \min\lbrace\tau,\ 4(\tau_\mathrm{c} + L)\rbrace,\quad \tau_\mathrm{c} = 600\ \mathrm{s},\ L = 60\ \mathrm{s}
 $$
 
 对象近似为一阶惯性加滞后环节 $`K\mathrm{e}^{-Ls}/(\tau s+1)`$，此处 $`s`$ 为拉普拉斯变量。增益 $`K`$ 和时间常数 $`\tau`$ 由工作点附近的小幅阶跃响应得到，$`K`$ 为折算到单位开度的局部增益；工作点取棚内 16 ℃、84 %RH、CO₂ 800 ppm，室外 4 ℃、80 %RH，太阳辐射 300 W/m²。滞后时间 $`L`$ 不由试验辨识，取一个控制周期；$`\tau_\mathrm{c}`$ 为期望的闭环时间常数。下表中 $`K`$、$`K_\mathrm{p}`$ 取绝对值，调节方向由正、反作用确定：
@@ -91,8 +91,8 @@ $$
 前馈按标称参数的模型计算所需的加热功率 $`q_\mathrm{ff}`$ 和通风量 $`v_\mathrm{ff}`$，分别除以最大加热功率和风机最大通风量，得到前馈开度，PI 补偿剩余误差：
 
 $$
-q_\mathrm{ff} = (c_\mathrm{a} v + k)(T^{*} - T_\mathrm{o}) - q_\mathrm{L} - rG,\quad
-v_\mathrm{ff} = \frac{e(H_\mathrm{s} - H^{*}) - C_h\,\mathrm{d}H^{*}/\mathrm{d}t}{H^{*} - H_\mathrm{o}} - l
+q_\mathrm{ff} = (c_\mathrm{a} v + k)(T^{\ast} - T_\mathrm{o}) - q_\mathrm{L} - rG,\quad
+v_\mathrm{ff} = \frac{e(H_\mathrm{s} - H^{\ast}) - C_h\thinspace\mathrm{d}H^{\ast}/\mathrm{d}t}{H^{\ast} - H_\mathrm{o}} - l
 $$
 
 式中，$`T^{*}`$ 为温度设定值，$`H^{*}`$ 为湿度设定值对应的水汽浓度，其变化率由模型计算的温度变化率求得。补光灯关闭后温度下降，饱和水汽浓度随之降低，计入该项可以提前增大通风。
@@ -105,7 +105,7 @@ $$
 - CO₂ 设定值取“作物增加吸收的价值减去补气成本”最大时对应的浓度，光照 $`I`$ 不高于 40 W/m² 时停止补给。该方法在温室研究中[已有应用](https://ishs.org/ishs-article/807_16/)。设定值按下式计算，式中 $`n`$ 为作物多吸收 1 kg CO₂ 的价值与气体价格之比，取 12：
 
 $$
-X^{*} = \Gamma + \frac{\varepsilon I}{\sigma}\left(\sqrt{\frac{\sigma (n - 1)}{v + l}} - 1\right)
+X^{\ast} = \Gamma + \frac{\varepsilon I}{\sigma}\left(\sqrt{\frac{\sigma (n - 1)}{v + l}} - 1\right)
 $$
 
 其余设备按规则控制：
