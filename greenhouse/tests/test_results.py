@@ -2,7 +2,7 @@
 import json
 import numpy as np
 import pytest
-from experiments import CASES, CUT, ENVS, FRESH, KEYS, MAIN, METHODS, OUT, job_sweep, plain
+from experiments import CASES, CUT, ENVS, EXTRA, FRESH, KEYS, MAIN, METHODS, OUT, job_extra, job_sweep, plain
 from sim import run
 
 
@@ -36,3 +36,15 @@ def test_ablation():
     same = [r for r in load('innovation.json') if r['method'] == 'joint' and r['th'] == 1.2]
     full = [r for r in rows if r['method'] == '完整方法']
     assert [r['err'] for r in same] == [r['err'] for r in full]
+
+
+def test_extra():
+    rows, same = load('extra.json'), load('innovation.json')
+    assert list(rows) == list(EXTRA) and all(len(x) == len(FRESH) for r in rows.values() for x in r.values())
+    for name, method, th in (('按需校准', 'need', 1.0), ('联合校准', 'joint', 1.2)):
+        assert rows[name]['err'] == next(r['err'] for r in same if (r['env'], r['method'], r['th']) == ('标称工况', method, th))
+    assert all(a <= b for r in rows.values() for a, b in zip(r['rings'], r['visits']))
+    name = '漂移速度和过程噪声方差均取 1/5，联合校准'
+    again = job_extra((name, list(FRESH[:2])))
+    for k in again:
+        np.testing.assert_allclose(np.array(again[k], float), np.array(rows[name][k][:2], float), rtol=1e-3, atol=1e-3, err_msg=k)

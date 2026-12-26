@@ -65,6 +65,7 @@ class NoFix:
     """不校正：偏差估计恒为 0，作为对照"""
     def __init__(self, shape, own, **kw):
         self.b, self.visits, self.dist = np.zeros((2,) + shape), np.zeros(shape[0]), np.zeros(shape[0])
+        self.rings = np.zeros(shape[0])                                  # visits 中由突变报警触发的次数
 
     def step(self, i, diff, noise, alarm, jump, model):
         pass
@@ -85,7 +86,7 @@ class Car(NoFix):
         super().__init__(shape, own)
         S = shape[0]
         self.own, self.th = own, np.broadcast_to(np.asarray(th, float), (S,))[:, None]
-        self.P = np.full(shape, 4.0)
+        self.P, self.rung = np.full(shape, 4.0), np.zeros(shape, bool)   # rung：已报警、尚未完成现场测量的分区
         self.x, self.goal, self.done = np.zeros(S), np.full(S, -1), np.zeros(S, int)      # 位置 m，目标分区（-1 表示空闲），测量完成时刻
 
     # ---- 偏差估计 ----
@@ -116,10 +117,11 @@ class Car(NoFix):
         """diff：最近 3 min 固定传感器读数与现场真值之差；noise：小车的量测噪声；own：小车传感器的固定偏差"""
         self.wait(alarm)
         self.watch(i, model)
+        self.rung |= alarm
         for k in np.nonzero((self.goal >= 0) & (self.done == i))[0]:     # 测量完成：与固定传感器同一时段的均值比较
             z = self.goal[k]
             self.learn(k, z, diff[:, :, k, z].mean(0) - self.own[k] - noise[:, k, z], model)
-            self.goal[k] = -1
+            self.goal[k], self.rung[k, z] = -1, False
         self.go(i)
 
     def go(self, i):
@@ -137,6 +139,7 @@ class Car(NoFix):
             self.done[k] = i + max(1, int(np.ceil(d / CAR_SPEED / 60))) + EXTRA_MIN + STOP_MIN
             self.dist[k] += d
             self.visits[k] += 1
+            self.rings[k] += self.rung[k, z]
 
 
 class RoundCar(Car):
@@ -149,6 +152,7 @@ class RoundCar(Car):
         if i and i % self.every == 0:
             self.queue = [[0, 1, 2, 3] if x < 24 else [3, 2, 1, 0] for x in self.x]
         super().go(i)
+        self.rings[:] = 0                                                # 按固定间隔派车，与报警无关
 
     def want(self):
         w = np.zeros(self.P.shape, bool)

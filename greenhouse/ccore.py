@@ -233,6 +233,7 @@ class CCar(Car):
     def __init__(self, shape, own, **kw):
         super().__init__(shape, own)
         _last.car = self
+        self.rings[:] = np.nan                                           # C 版未统计由报警触发的次数
         if 'th' in kw:
             _last.core.check['th'] = kw['th']
 

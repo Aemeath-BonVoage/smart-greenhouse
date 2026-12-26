@@ -3,6 +3,7 @@
     python experiments.py main    各控制方案的能耗、湿度超限与作物生长对比，约 2 min
     python experiments.py innov   三种校准方法的正式对比，约 25 min
     python experiments.py ablate  联合校准的消融试验，约 10 min
+    python experiments.py extra   派车阈值相同、不派车、漂移变慢和每日开门时的补充对照，约 3 min
 
 三组仿真的种子互不重复：
     MAIN   控制方案对比
@@ -16,7 +17,7 @@ import time
 from multiprocessing import Pool
 from pathlib import Path
 import numpy as np
-from car import FIX, JointCar
+from car import FIX, Car, JointCar
 from controller import tune_pi
 from hurst import HurstCar
 from sim import run
@@ -36,6 +37,7 @@ CASES = {
     '有偏差，按需校准': dict(fix='need'),
     '有偏差，联合校准': dict(fix='joint'),
     '有偏差，不校正，设定值降至 78.5 %': dict(target=(16.1, 78.5)),
+    '有偏差，联合校准，设定值降至 83.5 %': dict(fix='joint', target=(16.1, 83.5)),
     '冬季，无前馈': dict(OK, known=False),
     '冬季，CO2 固定 800 ppm': dict(OK, co2=800.0),
     '冬季，不补光': dict(OK, off=('lamp',)),
@@ -95,6 +97,32 @@ class AlwaysTrust(JointCar):
 CUT = {'完整方法': JointCar, '现场测量不校准模型': NoTeach, '模型不校准': NoModelFix, '不含光照调制项': NoLight, '两次测量之间不用模型': NoWatch, '噪声方差不自适应': AlwaysTrust}
 
 
+# ---- 补充对照 ----
+class NoTrip(JointCar):
+    """不派车，仅以日常读数联合估计偏差与模型系数；突变报警时按突变量修正，与“仅模型校正”相同"""
+    def step(self, i, diff, noise, alarm, jump, model):
+        self.b[0][alarm] += jump[alarm]
+        self.wait(np.zeros_like(alarm))
+        self.watch(i, model)
+
+
+class SlowCar(Car):
+    """按需校准，偏差的过程噪声方差取 1/5，用于漂移速度取 1/5 的工况"""
+    Q = Car.Q / 5
+
+
+class SlowJoint(JointCar):
+    """联合校准，偏差的过程噪声方差取 1/5，用于漂移速度取 1/5 的工况"""
+    Q = Car.Q / 5
+
+
+EXTRA = {'不校正': {}, '按需校准': dict(fix='need'), '联合校准': dict(fix='joint'), '联合校准，派车阈值与按需校准相同': dict(fix='joint', car_kw=dict(th=1.0)),
+         '联合估计，不派车': dict(fix=NoTrip),
+         '漂移速度取 1/5，过程噪声不变，按需校准': dict(fix='need', drift=0.2), '漂移速度取 1/5，过程噪声不变，联合校准': dict(fix='joint', drift=0.2),
+         '漂移速度和过程噪声方差均取 1/5，按需校准': dict(fix=SlowCar, drift=0.2), '漂移速度和过程噪声方差均取 1/5，联合校准': dict(fix=SlowJoint, drift=0.2),
+         **{f'每天开门 {t} min，{name}': dict(fix=fix, doors=t) for t in (10, 60) for name, fix in (('按需校准', 'need'), ('联合校准', 'joint'))}}
+
+
 # ---- 批量仿真 ----
 def save(name, data):
     """保存为 JSON，每个数组占一行，便于通过 git 差异定位改动"""
@@ -121,6 +149,12 @@ def job_sweep(a):
     fix = HurstCar if method == 'hurst' else CUT.get(method) or FIX[method]
     r = run(seeds, fix=fix, car_kw=dict(th=th), **ENVS[env])
     return plain({k: r[k] for k in KEYS})
+
+
+def job_extra(a):
+    name, seeds = a
+    r = run(seeds, **EXTRA[name])
+    return plain({k: r[k] for k in (*KEYS, 'strict', 'rings', 'moving', 'errM')})
 
 
 def sweep(rows, seeds):
@@ -195,8 +229,23 @@ def ablate():
     show(rows)
 
 
+def extra():
+    """标称工况下的补充对照，与正式对比采用相同的种子"""
+    parts = [list(FRESH)[j:j + PART] for j in range(0, len(FRESH), PART)]
+    with Pool(WORKERS, maxtasksperchild=4) as p:
+        got = p.map(job_extra, [(name, s) for name in EXTRA for s in parts], chunksize=1)
+    n = len(parts)
+    rows = {name: {k: sum((g[k] for g in got[j * n:(j + 1) * n]), []) for k in got[0]} for j, name in enumerate(EXTRA)}
+    save('extra.json', rows)
+    for name, r in rows.items():
+        a = {k: np.mean(np.array(r[k], float)) for k in ('visits', 'rings', 'err', 'errM', 'moving', 'over', 'strict')}
+        print(f"{name}：日均校准 {a['visits']:.2f} 次（其中突变报警触发 {a['rings']:.2f} 次），湿度偏差估计误差 {a['err']:.3f} %RH"
+              f"（漂移过程占 {a['moving']:.0f}% 的时间，其间 {a['errM']:.3f}），高于 85.5 % 的时间占 {a['over']:.2f}%"
+              f"（单个分区最高 {max(r['worst']):.0f}%），高于 85 % 的时间占 {a['strict']:.2f}%")
+
+
 if __name__ == '__main__':
     for k in sys.argv[1:]:
         t = time.time()
-        dict(main=main, innov=innov, ablate=ablate)[k]()
+        dict(main=main, innov=innov, ablate=ablate, extra=extra)[k]()
         print(f'用时 {time.time() - t:.0f} s', flush=True)
