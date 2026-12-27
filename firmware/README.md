@@ -1,6 +1,6 @@
 # ESP32 固件
 
-控制器固件采用 C 语言编写，基于 ESP-IDF 5.5.7 和 FreeRTOS，可在乐鑫提供的 QEMU 仿真器或 ESP32 开发板上运行。现有测试均在 QEMU 中完成；开发板固件已通过编译，尚未在实物上测试。
+控制器固件采用 C 语言编写，基于 ESP-IDF 5.5.7 和 FreeRTOS，可在乐鑫提供的 QEMU 仿真器或 ESP32 开发板上运行，两者使用同一套测试程序。
 
 ## 任务划分
 
@@ -74,15 +74,15 @@ python firmware/esp.py run
 
 ## 连接实物开发板
 
-同一套源码可编译为 QEMU 固件和开发板固件，两者仅联网部分不同：QEMU 使用虚拟以太网，开发板使用 Wi-Fi，由编译选项 `GH_BOARD` 决定。大棚仍由仿真程序代替，通过 USB 转 TTL 模块与开发板的串口通信，无需传感器即可验证控制器硬件。
+同一套源码可编译为 QEMU 固件和开发板固件，两者的主要区别在联网部分：QEMU 使用虚拟以太网，开发板使用 Wi-Fi，由编译选项 `GH_BOARD` 决定。大棚仍由仿真程序代替，通过 USB 转 TTL 模块与开发板的串口通信，无需传感器即可验证控制器硬件。
 
-**硬件**
+### 硬件
 
 - ESP32-DevKitC 开发板，模组为 ESP32-WROOM-32E，Flash 容量 4 MB
-- USB 转 TTL 模块，3.3 V 电平，例如 CP2102
+- USB 转 TTL 模块，3.3 V 电平，例如 CP2102。兼有 RS485、RS232 功能的模块，须先通过模块上的开关设为 USB 转 TTL
 - 支持数据传输的 USB 线，3 根杜邦线
 
-**接线**
+### 接线
 
 | 开发板 | USB 转 TTL 模块 | 用途 |
 |---|---|---|
@@ -90,16 +90,16 @@ python firmware/esp.py run
 | GPIO16 | TXD | 开发板接收 |
 | GND | GND | 共地 |
 
-模块的 5V 和 3V3 引脚不连接，开发板由自身的 USB 口供电。开发板和模块分别接入电脑的 USB 口。首次使用时，如设备管理器中未出现 CP210x 串口，需安装[驱动程序](https://www.silabs.com/developer-tools/usb-to-uart-bridge-vcp-drivers)。
+模块的 5V 和 3V3 引脚不连接，开发板由自身的 USB 口供电。开发板和模块分别接入电脑的 USB 口。首次使用时，如设备管理器中未出现对应的串口，需按 USB 芯片型号安装驱动程序：[CP210x](https://www.silabs.com/developer-tools/usb-to-uart-bridge-vcp-drivers) 或 [CH340](https://www.wch.cn/downloads/CH341SER_EXE.html)。
 
-**网络**
+### 网络
 
 开发板与电脑须处于同一局域网。ESP32 仅支持 2.4 GHz 频段；本固件不支持需要网页登录或账号认证的网络（例如校园网）。没有合适的网络时，可使用以下任一方式：
 
 - 手机热点：频段设为 2.4 GHz，电脑和开发板均接入该热点。
 - Windows 移动热点：频段设为 2.4 GHz，开发板接入该热点，启动演示时添加参数 `--host 192.168.137.1`。
 
-**运行**
+### 运行
 
 1. 编译开发板固件：
 
@@ -117,7 +117,15 @@ python firmware/esp.py run
 
 演示掉电重启时，按 `r` 键复位开发板；直接断开电源时，应同时拔下开发板和 USB 转 TTL 模块，否则模块会经信号线向开发板供电。
 
-**常见问题**
+### 在开发板上测试
+
+固件测试和系统联调测试可在开发板上运行，以环境变量依次指定开发板和 USB 转 TTL 模块的串口（下例为 COM8 和 COM9，须按实际修改）；两台控制器同时接入的测试需要两块开发板，自动跳过。须先按上文运行一次演示，确认固件和后端已编译、Wi-Fi 配置已保存，然后退出演示；测试会改写板上的固件和出厂配置，并清除已保存的数据，下次启动演示时自动重新烧录。全部测试约需 15 分钟，首次运行时另需编译看门狗和断线重连的测试固件。
+
+```powershell
+$env:GH_TEST_BOARD = 'COM8 COM9'; .venv\Scripts\python -m pytest tests/test_esp32.py tests/test_system.py -q; Remove-Item Env:GH_TEST_BOARD
+```
+
+### 常见问题
 
 | 现象 | 处理方法 |
 |---|---|
@@ -135,6 +143,6 @@ python firmware/esp.py run
 |---|---|
 | 传感器与执行机构 | 按实际型号修改 [`main/bus.c`](main/bus.c) 中的从站地址、寄存器和换算系数，现有定义见[通信协议](../docs/protocol.md) |
 | RS485 总线 | 串口经 RS485 收发器接入总线。收发器需要控制方向时，在 [`sdkconfig.board`](sdkconfig.board) 中设置 `CONFIG_GH_BUS_DE`；波特率由 `CONFIG_GH_BUS_BAUD` 设置 |
-| 时间来源 | 设置 `CONFIG_GH_CLOCK_SNTP=y`，由气象站寄存器改为网络对时。断网状态下启动时，从掉电前的时间继续运行 |
+| 时间来源 | 设置 `CONFIG_GH_CLOCK_SNTP=y`，由气象站寄存器改为网络对时，对时服务器由 `CONFIG_GH_NTP_SERVER` 设置。首次运行时，完成对时后才开始控制；此后启动 30 s 仍未对时的，从掉电前的时间继续运行 |
 | 出厂配置 | 按[部署说明](../deploy/README.md)设置 MQTT 用户名和密码，然后执行 `python firmware/esp.py flash --host 服务器地址 --id 棚号` |
 | 升级传输加密 | 后端前置 HTTPS，将 [`main/update.c`](main/update.c) 中的地址改为 `https://`，删除 `CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP`，并将证书编译到固件中 |
