@@ -14,3 +14,6 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra)
 if(HANG_AT)                                     # 仅用于看门狗测试：控制任务每隔 HANG_AT 个仿真分钟进入一次死循环
     target_compile_definitions(${COMPONENT_LIB} PRIVATE HANG_AT=${HANG_AT})
 endif()
+if(DROP_AT)                                     # 仅用于断线重连测试：启动 DROP_AT 秒后 Wi-Fi 中断 DROP_AT 秒
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE DROP_AT=${DROP_AT})
+endif()

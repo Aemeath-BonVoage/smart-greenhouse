@@ -79,7 +79,7 @@ def test_refuses_bad_requests(bus):
 
 
 def test_broken_bytes(bus):
-    """逐字节到达、前有干扰字节、报文中有一位出错，均不影响后续请求"""
+    """逐字节到达、前有干扰字节、报文中有一位出错，均不影响后续请求；一次收到多个请求时，仅响应最后一个"""
     p, s, m = bus
     ask = bytes([1, 4, 0, 0, 0, 4])
     ask += crc16(ask)
@@ -87,6 +87,8 @@ def test_broken_bytes(bus):
     assert whole and b''.join(s.feed(ask[i:i + 1]) for i in range(8)) == whole
     assert s.feed(b'\x00\xff\x13' + ask) == whole
     assert s.feed(ask[:3] + b'\x01' + ask[4:]) == b'' and whole in s.feed(ask)
+    first = bytes([5, 4, 0, 0, 0, 5])
+    assert s.feed((first + crc16(first)) * 3 + ask) == whole
 
 
 def test_mute_zone(bus):

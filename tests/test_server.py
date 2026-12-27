@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import random
+import secrets
 import signal
 import socket
 import sqlite3
@@ -26,6 +27,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SET = json.loads((ROOT / 'local.json').read_text(encoding='utf-8'))
 SERVER = str(ROOT / 'server/target/release/greenhouse-server.exe')
+REAL = os.getenv('GH_TEST_BOARD', '').split()                            # 在实物开发板上测试时的两个串口，见 test_esp32.py
+if REAL:                                                                 # 开发板经局域网接入，因此启用密码认证
+    os.environ |= dict(GH_MQTT_USER='greenhouse', GH_MQTT_PASSWORD=secrets.token_hex(8))
 T = 20_811 * 1440                                                        # 2026-12-24 00:00
 ZONE = dict(T=16.12, RH=83.7, CO2=812, soil=75.2, RHfix=84.9, CO2fix=790, sd=0.6, light=8.2, doubt=0, lost=0, guard=0,
             u=[0.42, 0.1, 0, 0.2, 0, 0, 1, 0], manual=2, left=[0, 30, 0, 0, 0, 0, 0, 0])
@@ -67,11 +71,11 @@ class Rig:
     keep 表示测试程序采用持久会话，MQTT 服务器重启后不遗漏消息"""
     def __init__(self, folder, port=18830, http=18081, more=(), real=False, keep=False):
         self.folder, self.port, self.http, self.more, self.token, self.jobs = folder, port, http, more, None, {}
-        self.conf = folder / 'mosquitto.conf'
+        self.conf, self.at = folder / 'mosquitto.conf', '0.0.0.0' if REAL else '127.0.0.1'
         self.conf.write_text(f'listener {port} 127.0.0.1\nallow_anonymous true\npersistence {str(keep).lower()}\nautosave_interval 1\nmax_queued_messages 0\n', encoding='utf-8')
         self.c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='rig', clean_session=not keep)
-        if real:
-            conf = (ROOT / 'deploy/real.conf').read_text(encoding='utf-8').replace('listener 1883\n', f'listener {port} 127.0.0.1\n')
+        if real or REAL:
+            conf = (ROOT / 'deploy/real.conf').read_text(encoding='utf-8').replace('listener 1883\n', f'listener {port} {self.at}\n')
             self.conf.write_text(conf.replace('autosave_interval 60\n', 'autosave_interval 1\n'), encoding='utf-8')       # 仿真时间加速，会话的保存间隔相应缩短
             user, password = os.environ['GH_MQTT_USER'], os.environ['GH_MQTT_PASSWORD']
             subprocess.run([Path(SET['mosquitto']).with_name('mosquitto_passwd'), '-b', '-c', str(folder / 'passwords'), user, password], check=True, capture_output=True)
@@ -84,16 +88,20 @@ class Rig:
 
     def server(self, **env):
         # 使用独立进程组，以便单独向其发送 Ctrl+Break
-        self.start('server', [SERVER, '--port', str(self.http), '--mqtt', f'127.0.0.1:{self.port}', '--data', str(self.folder / 'server.db'), *self.more],
+        self.start('server', [SERVER, '--address', self.at, '--port', str(self.http), '--mqtt', f'127.0.0.1:{self.port}', '--data', str(self.folder / 'server.db'), *self.more],
                    self.http, env=os.environ | env, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
 
     def open(self):
-        """启动全部程序，并创建一个账号"""
-        self.broker()
-        self.c.connect('127.0.0.1', self.port, 5)
-        self.c.loop_start()
-        self.server()
-        self.token = self.call('setup', dict(name='test', password=base64.b64encode(os.urandom(9)).decode()), token=False)[1]['token']
+        """启动全部程序，并创建一个账号；中途失败时终止已启动的程序"""
+        try:
+            self.broker()
+            self.c.connect('127.0.0.1', self.port, 5)
+            self.c.loop_start()
+            self.server()
+            self.token = self.call('setup', dict(name='test', password=base64.b64encode(os.urandom(9)).decode()), token=False)[1]['token']
+        except BaseException:
+            self.close()
+            raise
 
     def close(self):
         self.c.loop_stop()

@@ -1,25 +1,32 @@
-"""固件集成测试：固件在 QEMU 中运行，控制仿真大棚，不依赖后端。仿真按分钟推进，速度远高于实时。
+"""固件集成测试：固件默认在 QEMU 中运行，控制仿真大棚，此时不依赖后端。仿真按分钟推进，速度远高于实时。
 
 先编译固件（python firmware/esp.py build），再运行：python -m pytest tests/test_esp32.py -q
 端口动态分配，可并行执行多组测试，例如分别指定 -k watchdog 和 -k update
+
+同一套测试可在实物开发板上运行：按 firmware/README.md 接线，编译开发板固件（python firmware/esp.py build --board）和后端（在 server 目录执行 cargo build --release），
+并以环境变量指定开发板和 USB 转 TTL 模块的串口，例如 $env:GH_TEST_BOARD = 'COM8 COM9'。此时各组测试须依次执行
 """
 import http.server
 import json
 import queue
 import re
 import socket
+import sqlite3
 import threading
 import time
 import numpy as np
 import pytest
+import serial
 import esp
 from params import DAY
 from pc import Loop
 from plant import Line, Mqtt, Plant, World
-from test_server import Rig, until
+from test_server import REAL, Rig, until
 
 DATE = 20811 * DAY                                                       # 2026 年 12 月 24 日 0 点
-HANG = esp.WORK.parent / 'hang'                                          # 看门狗测试固件的编译目录，首次编译需数分钟
+WORK = esp.BOARD if REAL else esp.WORK
+HANG = esp.WORK.parent / ('hang-board' if REAL else 'hang')              # 看门狗测试固件的编译目录，首次编译需数分钟
+DROP = esp.WORK.parent / 'drop-board'                                    # 断线重连测试固件的编译目录
 
 
 def free():
@@ -38,10 +45,40 @@ class Quiet:
         pass
 
 
+class Chip:
+    """实物开发板，接口与 Popen 相同，由 Rig 管理。以复位代替掉电：RTS 有效时 EN 引脚为低电平，芯片停止运行，内存内容丢失"""
+    def __init__(self, port, log):
+        self.s = serial.serial_for_url(port, do_not_open=True, baudrate=115200, timeout=0.1)
+        self.s.dtr, self.s.rts = False, True
+        self.s.open()
+        self.on, self.reader = True, threading.Thread(target=self.read, args=(log,), daemon=True)
+        self.reader.start()
+
+    def read(self, log):
+        with open(log, 'ab', buffering=0) as f:
+            while self.on:
+                f.write(self.s.read(self.s.in_waiting or 1))
+
+    def run(self):
+        self.s.rts = False
+
+    def kill(self):
+        self.s.rts = True
+
+    def wait(self):
+        pass
+
+    def close(self):
+        self.on = False
+        self.reader.join()
+        self.s.close()
+
+
 class Bench:
     """测试台：一台 ESP32、被控对象、MQTT 服务器和一个监听客户端。heard 为 ESP32 发出的全部消息：[(主题, 内容)…]"""
-    def __init__(self, folder, plant, rig=None, id='1', net=True, work=esp.WORK):
+    def __init__(self, folder, plant, rig=None, id='1', net=True, work=WORK):
         self.rig, self.id, self.net, self.work, self.serial, self.heard = rig or Rig(folder, port=free(), keep=True), id, net, work, free(), []
+        self.chip = None
         self.folder, self.late, self.name = folder, [], f'esp32-{id}'
         if net:
             if not rig:
@@ -49,7 +86,7 @@ class Bench:
                 self.rig.c.connect('127.0.0.1', self.rig.port, 5)
                 self.rig.c.loop_start()
             self.listen()
-        self.world = World(plant, Line(f'127.0.0.1:{self.serial}'), Mqtt('127.0.0.1', self.rig.port, id) if net else Quiet(), 0)
+        self.world = World(plant, Line(REAL[1] if REAL else f'127.0.0.1:{self.serial}'), Mqtt('127.0.0.1', self.rig.port, id) if net else Quiet(), 0)
 
     def listen(self):
         root = f'greenhouse/{self.id}/'
@@ -60,21 +97,34 @@ class Bench:
         c.subscribe(topics)
 
     def power(self, **kw):
-        """上电，不等待启动完成"""
+        """上电，不等待启动完成。实物开发板在首次上电前烧录，并清除已保存的数据"""
+        if REAL:
+            if not self.chip:
+                esp.burn(REAL[0], esp.factory(self.id, esp.lan()[0], self.rig.port, **esp.wifi()), erase=True, parts=self.work / 'build')
+                self.chip = Chip(REAL[0], self.folder / f'{self.name}.log')
+            self.rig.jobs[self.name] = self.chip
+            return self.chip.run()
         self.rig.start(self.name, esp.command(self.id, self.serial, self.rig.port, work=self.work, home=self.folder, **kw), self.serial)
 
     def on(self, **kw):
         """上电，并等待其写入首个分钟的开度，此前仿真时间不推进"""
+        n = len(self.of('info'))
         self.power(**kw)
         self.world.slaves.wrote.clear()
         self.world.slaves.asked = False
         self.wait(self.world.slaves.ready, 30, speed=0.2)                # 写入失败时，5 s 后进入下一分钟，由控制器重试
-        if self.net and 'broker' in self.rig.jobs:
-            self.wait(self.info, 20)
+        if self.net and 'broker' in self.rig.jobs:                       # 掉电后服务器不能立即得知连接已断开，因此等待新的设备信息
+            self.wait(lambda: len(self.of('info')) > n and self.info(), 20)
         return self
 
     def off(self):
         self.rig.kill(self.name)
+
+    def close(self):
+        self.rig.close()
+        for port in (self.chip, self.world.line.s) if REAL else ():
+            if port:
+                port.close()
 
     def wait(self, what, seconds=20, speed=0):
         """等待 what() 成立。等待期间被控对象继续响应总线，仿真时间按 speed 推进，默认暂停"""
@@ -103,6 +153,10 @@ class Bench:
     def of(self, topic):
         return [d for k, d in self.heard if k == topic]
 
+    def at(self, t):
+        """返回第 t 分钟的状态，尚未收到时返回 None。联网前的状态在联网后续传"""
+        return next((d for d in self.of('state') + self.of('past') if d['t'] == t), None)
+
     def info(self):
         return self.of('info')[-1] if self.of('info') and self.of('online/esp32')[-1:] == [1] else None
 
@@ -129,7 +183,8 @@ def bench(tmp_path, request):
         made.append(Bench(tmp_path, plant or Plant(5, days=4, base=DATE), **kw))
         return made[-1]
     yield make
-    made[0].rig.close()
+    for b in made[:1]:
+        b.close()
 
 
 def bias(state):
@@ -137,11 +192,12 @@ def bias(state):
 
 
 def test_same_as_pc(bench):
-    """离线运行 10 小时：QEMU 中的固件与电脑端控制器（同一份 C 代码）得到的湿度一致"""
+    """离线运行 10 小时：固件与电脑端控制器（同一份 C 代码）得到的湿度一致"""
     b, start = bench(net=False).on(), time.monotonic()
     a = b.run(600)
-    print(f'600 个仿真分钟耗时 {time.monotonic() - start:.0f} 秒')
+    spent = time.monotonic() - start
     p = Loop(Plant(5, days=4, base=DATE)).run(600, car=False)
+    print(f'600 个仿真分钟耗时 {spent:.0f} 秒，湿度最大相差 {np.abs(a - p).max():.4f} %RH')
     assert b.late == [] and p.std() > 0.5
     assert np.abs(a - p).max() < 0.05
 
@@ -165,7 +221,7 @@ def test_nothing_is_lost(bench):
     """断网期间掉电一次：控制无缺失，4 区通信恢复后的待校准状态保留；网络恢复后先上报实时状态，再续传全部缺失的状态和事件"""
     b = bench(Plant(3, days=6, base=DATE)).on()
     b.run(90)
-    b.wait(lambda: len(b.of('state')) == 91)
+    b.wait(lambda: all(b.at(DATE + t) for t in range(91)))
     b.rig.kill('broker')
     b.world.slaves.mute[4] = DATE + 125
     b.run(60)
@@ -185,6 +241,28 @@ def test_nothing_is_lost(bench):
     assert [k for k, _ in told] == ['boot', 'lost', 'found', 'boot'] and np.abs(np.array([t for _, t in told]) - [0, 92, 125, 150]).max() <= 1
     past = [d['t'] for d in b.of('past')]
     assert past == sorted(past) and len(b.of('state')) + len(past) <= 211 + 3                            # 允许少量重复
+
+
+@pytest.mark.skipif(not REAL, reason='QEMU 使用虚拟以太网，没有 Wi-Fi')
+def test_wifi_comes_back(bench):
+    """Wi-Fi 中断 40 s（使用专门编译的固件）：控制不受影响；网络恢复后自动重连，并续传中断期间的状态"""
+    esp.build(DROP, drop=40)
+    b, done = bench(work=DROP).on(), 1
+
+    def until_heard(what, seconds):
+        nonlocal done
+        end = time.monotonic() + seconds
+        while not what():
+            assert time.monotonic() < end, b.log()[-2000:]
+            b.run(2, speed=2)
+            done += 2
+    until_heard(lambda: b.of('online/esp32')[-1:] == [0], 70)            # 服务器超过 15 s 未收到心跳时，判定控制器离线
+    n, start = len(b.of('info')), done
+    until_heard(lambda: len(b.of('info')) > n, 90)
+    print('判定离线后，经过', done - start, '个仿真分钟重新联网')
+    b.wait(lambda: {d['t'] - DATE for d in b.of('state') + b.of('past')} >= set(range(done)), 40)
+    assert b.late == [] and len(b.events('boot')) == 1 and b.info()['boot'] == 'power'
+    assert b.log().count('已连接 MQTT 服务器') == 2 and b.log().count('s 后重连') >= 3
 
 
 def test_commands(bench):
@@ -224,8 +302,7 @@ def test_commands(bench):
         b.world.tick()
     b.on()
     b.run(1)
-    b.wait(lambda: b.of('state')[-1]['t'] == b.world.plant.t - 1)
-    s = b.of('state')[-1]
+    s = b.wait(lambda: b.at(b.world.plant.t - 1))
     assert [z['doubt'] for z in s['zones']] == [1] * 4 and s['zones'][2]['manual'] == 2 and not b.events('found')
     for _ in range(6):                                                   # 控制器运行期间无法读取总线
         b.world.tick()
@@ -233,6 +310,7 @@ def test_commands(bench):
     b.wait(lambda: [e['zone'] for e in b.events('found')] == [1, 2, 3, 4])
 
 
+@pytest.mark.skipif(bool(REAL), reason='需要两块开发板')
 def test_two_houses(bench):
     """两台 ESP32 连接同一服务器，各自独立控制所属大棚"""
     a = bench(Plant(5, days=4, base=DATE)).on()
@@ -246,9 +324,33 @@ def test_two_houses(bench):
 
 
 # ---- 远程升级 ----
+class Shelf(dict):
+    """由实际的后端提供固件下载：{文件名: 内容}。直接登记文件，不经过上传时的校验，以便提供损坏的固件"""
+    def __init__(self, folder):
+        folder.mkdir()
+        (folder / 'firmware').mkdir()
+        self.rig = Rig(folder, port=free(), http=free())
+        self.rig.server()
+        super().__init__(port=self.rig.http)
+
+    def __setitem__(self, name, b):
+        (self.rig.folder / 'firmware' / name).write_bytes(b)
+        with sqlite3.connect(self.rig.folder / 'server.db', timeout=10) as db:
+            db.execute("INSERT OR IGNORE INTO firmware (file, version, size, time, who) VALUES (?, '', ?, '', '')", (name, len(b)))
+        db.close()
+
+    def update(self, files):
+        for name, b in files.items():
+            self[name] = b
+
+
 @pytest.fixture
-def shop():
-    """模拟后端的固件下载接口：files 为 {文件名: 内容}"""
+def shop(tmp_path):
+    """后端的固件下载接口：files 为 {文件名: 内容}。QEMU 使用模拟的接口；开发板经局域网访问，防火墙仅放行后端程序，因此使用实际的后端"""
+    if REAL:
+        files = Shelf(tmp_path / 'shop')
+        yield files
+        return files.rig.close()
     files = {}
 
     class Answer(http.server.BaseHTTPRequestHandler):
@@ -257,7 +359,7 @@ def shop():
             self.send_response(200 if b else 404)
             self.send_header('Content-Length', str(len(b or b'')))
             self.end_headers()
-            self.wfile.write(b or b'')
+            self.wfile.write(b[:200000] if b and self.path.endswith('cut.bin') else b or b'')              # cut.bin 传输途中断开连接
 
         def log_message(self, *a):
             pass
@@ -271,22 +373,22 @@ def shop():
 SLOW = 180                                                               # 模拟器写入 Flash 较慢，单次下载约需 30 s，本机负载较高时更长
 
 
-def program(work=esp.WORK):
+def program(work=WORK):
     return (work / 'build/greenhouse.bin').read_bytes()
 
 
 def test_update_refused(bench, shop):
-    """下载失败、版本不符、文件损坏、下载中断：上报原因，保持原版本，控制不中断"""
+    """下载失败、版本不符、文件损坏或不完整、下载中断：上报原因，保持原版本，控制不中断"""
     b, new = bench().on(), esp.renumber(program(), '1.1.0')
     b.run(10)
-    shop.update({'good.bin': new, 'broken.bin': new[:300000] + bytes([new[300000] ^ 1]) + new[300001:], 'short.bin': new[:200000]})
+    shop.update({'good.bin': new, 'broken.bin': new[:300000] + bytes([new[300000] ^ 1]) + new[300001:], 'short.bin': new[:200000], 'cut.bin': new})
     for file, version, why in (('none.bin', '1.1.0', '下载失败'), ('good.bin', '1.2.0', '版本不符'), ('broken.bin', '1.1.0', '校验失败'),
-                               ('short.bin', '1.1.0', '校验失败|下载中断')):
+                               ('short.bin', '1.1.0', '校验失败'), *([] if REAL else [('cut.bin', '1.1.0', '下载中断')])):
         n = len(b.events('update'))
         assert b.do(type='update', port=shop['port'], file=file, version=version) == (True, None)
         b.wait(lambda: len(b.events('update')) > n, SLOW)
         assert not b.events('update')[-1]['ok'] and re.search(why, b.events('update')[-1]['why']), (file, b.events('update')[-1])
-    assert b.do(type='update', port=shop['port'], file='good.bin', version='1.0.2') == (False, '当前已是该版本')
+    assert b.do(type='update', port=shop['port'], file='good.bin', version='1.0.3') == (False, '当前已是该版本')
     b.run(10)
     assert b.late == [] and len(b.events('boot')) == 1
 
@@ -326,10 +428,10 @@ def test_bad_update_rolls_back(bench, shop):
     b.wait(lambda: len(b.events('boot')) == 2, SLOW)
     assert b.events('boot')[-1]['reason'] == 'update'
     n = len(b.of('info'))
-    b.wait(lambda: len(b.of('info')) > n and b.info() and b.info()['version'] == '1.0.2', 60, speed=10)      # 第 90 分钟进入死循环
+    b.wait(lambda: len(b.of('info')) > n and b.info() and b.info()['version'] == '1.0.3', 60, speed=10)      # 第 90 分钟进入死循环
     b.wait(lambda: b.events('update') and len(b.events('boot')) == 3)
     assert b.info()['boot'] == 'rollback' and b.events('boot')[-1]['reason'] == 'rollback'
-    assert b.events('update')[-1]['ok'] is False and b.events('update')[-1]['why'] == '6.6.6 版运行异常，已回滚至 1.0.2 版'
+    assert b.events('update')[-1]['ok'] is False and b.events('update')[-1]['why'] == '6.6.6 版运行异常，已回滚至 1.0.3 版'
     b.late = []
     b.run(30)
     assert b.late == []

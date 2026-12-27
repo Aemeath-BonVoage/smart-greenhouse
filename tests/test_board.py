@@ -15,7 +15,7 @@ import pytest
 import serial.urlhandler.protocol_socket
 import esp
 from pc import history
-from plant import Line, Plant
+from plant import Line, Plant, Slaves, crc16
 from test_esp32 import DATE, Bench, bench, bias, free                    # noqa: F401  bench 为测试夹具
 from test_server import refused, until
 
@@ -74,6 +74,17 @@ def test_run_after_burn(chip, bench, tmp_path, monkeypatch):             # noqa:
     assert b.late == [] and np.abs(rh - 84).max() < 3
     assert '恢复偏差估计' in b.log() and '恢复设定值' in b.log()
     assert np.abs(bias(b.of('state')[-1])).max() < 8
+
+
+def test_stale_requests_are_dropped(monkeypatch):
+    """打开串口前积压的请求全部丢弃，此后的请求正常响应"""
+    ask = bytes([1, 4, 0, 0, 0, 4])
+    ask += crc16(ask)
+    sent, came = [], [ask * 512, ask * 3 + ask[:2], b'', ask[:1], ask[1:]]
+    monkeypatch.setattr(serial, 'serial_for_url', lambda *a, **kw: SimpleNamespace(read=lambda n: came.pop(0) if came else b'', write=sent.append, close=None, in_waiting=7))
+    slaves = Slaves(Plant(1, days=3))
+    Line('COM1').swap(slaves, 0.01)
+    assert sent == [slaves.feed(ask)] and not came
 
 
 def test_unplugged(capsys):

@@ -169,6 +169,7 @@ class Slaves:
     """Modbus 从站：1～4 对应四个分区，5 为室外气象站。feed 接收字节流，返回响应字节。
 
     串口字节流没有报文边界：报文不完整时先缓存；CRC 校验失败时后移一个字节重新同步，不作响应，与实际设备一致。
+    主站收到响应或超时后才发送下一请求，因此一次收到多个请求时均予执行，但仅响应最后一个。
     """
     def __init__(self, plant):
         self.plant, self.buf, self.u = plant, b'', np.zeros((Z, 8))
@@ -199,10 +200,10 @@ class Slaves:
             if crc16(f[:-2]) != f[-2:]:
                 self.buf = self.buf[1:]
                 continue
-            self.buf, self.asked = self.buf[n:], True
+            self.buf, self.asked, out = self.buf[n:], True, b''
             if 1 <= f[0] <= Z + 1 and not self.silent(f[0]):
                 r = f[:1] + self.answer(f[0], f[1], f[2] << 8 | f[3], f[4] << 8 | f[5], f[6:-2])
-                out += r + crc16(r)
+                out = r + crc16(r)
         return out
 
     def inputs(self, a):
@@ -260,7 +261,11 @@ class Com:
     """实物开发板的串口 1 经 USB 转 TTL 模块接入电脑"""
     def __init__(self, at):
         import serial
-        self.s = serial.serial_for_url(at, 115200, timeout=0.005)        # 每次调整超时均会重新配置串口，因此固定为较小值，由 read 控制总时长
+        self.s = serial.serial_for_url(at, 115200, timeout=0.05)
+        for _ in range(100):                                             # 丢弃打开串口前积压的请求，直至线路静默
+            if not self.s.read(4096):
+                break
+        self.s.timeout = 0.005                                           # 每次调整超时均会重新配置串口，因此固定为较小值，由 read 控制总时长
         self.write, self.close = self.s.write, self.s.close
 
     def read(self, wait):

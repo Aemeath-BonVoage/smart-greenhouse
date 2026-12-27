@@ -61,7 +61,7 @@ def python(*args, check=True, **kw):
 
 def defaults(work):
     """默认配置文件。开发板在 QEMU 的配置之上叠加一份"""
-    return ['sdkconfig.defaults', 'sdkconfig.board'] if work == BOARD else ['sdkconfig.defaults']
+    return ['sdkconfig.defaults', 'sdkconfig.board'] if work.name.endswith('-board') else ['sdkconfig.defaults']
 
 
 def sources(work=WORK):
@@ -77,8 +77,9 @@ def current(work=WORK):
                                 and (copy / p).stat().st_mtime <= out.stat().st_mtime for p in sources(work))
 
 
-def build(work=WORK, hang=0):
-    """在 work 目录中编译，work 为 BOARD 时编译开发板固件。hang：仅用于看门狗测试，控制任务每隔 hang 个仿真分钟进入一次死循环，0 表示禁用"""
+def build(work=WORK, hang=0, drop=0):
+    """在 work 目录中编译，目录名以 -board 结尾时编译开发板固件。hang、drop 仅用于测试，0 表示禁用：
+    控制任务每隔 hang 个仿真分钟进入一次死循环；开发板启动 drop 秒后，Wi-Fi 中断 drop 秒"""
     source, config, new = work / 'firmware', work / 'sdkconfig', sources(work)
     work.mkdir(parents=True, exist_ok=True)
     for p in source.rglob('*') if source.exists() else ():
@@ -92,7 +93,7 @@ def build(work=WORK, hang=0):
     if config.exists() and config.stat().st_mtime < max((source / p).stat().st_mtime for p in defaults(work)):
         config.unlink()                                                  # 默认配置已修改，重新生成
     python(IDF / 'tools/idf.py', '-C', source, '-B', work / 'build', f'-DSDKCONFIG={config}', f'-DSDKCONFIG_DEFAULTS={";".join(defaults(work))}',
-           f'-DHANG_AT={hang}', 'build')
+           f'-DHANG_AT={hang}', f'-DDROP_AT={drop}', 'build')
     os.utime(work / 'build/greenhouse.bin')                              # 仅修改注释时编译结果不变，更新时间戳供 current 判断
     print(f'编译完成：{work / "build/greenhouse.bin"}')
 
@@ -195,7 +196,7 @@ def ports():
             return p, [x for x in usb if x != p]
         why.append(p + ('：被其他程序占用，例如正在运行的演示或串口助手' if 'port is busy' in r.stdout else
                         '：未进入下载模式，请按住开发板上的 BOOT 键重试' if 'Wrong boot mode' in r.stdout else '：无响应'))
-    sys.exit('未找到 ESP32 开发板。' + ('；'.join(why) or '电脑未识别到 USB 串口，请检查 USB 线是否支持数据传输、CP210x 驱动是否已安装'))
+    sys.exit('未找到 ESP32 开发板。' + ('；'.join(why) or '电脑未识别到 USB 串口，请检查 USB 线是否支持数据传输、USB 串口驱动（CP210x 或 CH340）是否已安装'))
 
 
 def lan():

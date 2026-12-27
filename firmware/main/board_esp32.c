@@ -55,6 +55,25 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
+#ifdef DROP_AT                              // 仅用于断线重连测试，正式固件不编译此段
+static void drop(void *arg)                 // 启动 DROP_AT 秒后断开 Wi-Fi，并将网络名称改为不存在的名称，相当于路由器断电；再经过 DROP_AT 秒后恢复
+{
+    wifi_config_t right, wrong;
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(DROP_AT * 1000));
+    esp_wifi_get_config(WIFI_IF_STA, &right);
+    wrong = right;
+    strlcpy((char *)wrong.sta.ssid, "greenhouse-drop-test", sizeof wrong.sta.ssid);
+    while (esp_wifi_set_config(WIFI_IF_STA, &wrong) != ESP_OK) vTaskDelay(pdMS_TO_TICKS(50));
+    esp_wifi_disconnect();
+    ESP_LOGW("wifi", "测试：网络中断");
+    vTaskDelay(pdMS_TO_TICKS(DROP_AT * 1000));
+    while (esp_wifi_set_config(WIFI_IF_STA, &right) != ESP_OK) vTaskDelay(pdMS_TO_TICKS(50));       // 正在连接时不能修改，重试直至成功
+    ESP_LOGW("wifi", "测试：网络恢复");
+    vTaskDelete(NULL);
+}
+#endif
+
 void board_net_start(void)
 {
     if (!conf.ssid[0]) {
@@ -82,4 +101,7 @@ void board_net_start(void)
     ESP_ERROR_CHECK(esp_wifi_set_country_code("CN", true));        // 2.4 GHz 的 1～13 信道
     ESP_ERROR_CHECK(esp_wifi_start());
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));                // 控制器由市电供电，关闭省电模式以减小延迟
+#ifdef DROP_AT
+    xTaskCreate(drop, "drop", 4096, NULL, 1, NULL);
+#endif
 }

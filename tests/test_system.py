@@ -1,4 +1,5 @@
-"""系统联调测试：QEMU 中的固件、大棚仿真、MQTT 服务器和后端协同运行，通过 HTTP 接口模拟网页端操作。MQTT 使用局域网部署配置，启用密码认证。
+"""系统联调测试：固件、大棚仿真、MQTT 服务器和后端协同运行，通过 HTTP 接口模拟网页端操作。MQTT 使用局域网部署配置，启用密码认证。
+固件默认在 QEMU 中运行，也可在实物开发板上运行，方法见 test_esp32.py
 
 先编译固件和后端，再运行：python -m pytest tests/test_system.py -q
 端口动态分配，不影响正在运行的演示，可并行执行多组测试
@@ -21,6 +22,9 @@ class House(Bench):
         rig.open()
         super().__init__(folder, plant, rig=rig)
         self.get = rig.get
+
+    def start(self):
+        """上电，并等待控制器、小车和大棚仿真全部在线"""
         self.on()
         self.wait(lambda: self.get('state')['online'] == dict(esp32=True, car=True, sim=True))
 
@@ -52,8 +56,11 @@ def house(tmp_path, monkeypatch):
     monkeypatch.setenv('GH_MQTT_USER', 'greenhouse')
     monkeypatch.setenv('GH_MQTT_PASSWORD', secrets.token_hex(8))
     h = House(tmp_path, Plant(3, days=6, faults=False, base=DATE))
-    yield h
-    h.rig.close()
+    try:
+        h.start()
+        yield h
+    finally:
+        h.close()
 
 
 def test_a_normal_day(house):
@@ -61,7 +68,7 @@ def test_a_normal_day(house):
     house.run(120)
     h = house.whole(120)
     assert {e['zone'] for e in house.get('events') if e['type'] == 'check'} == {1, 2, 3, 4}
-    assert house.get('state')['info']['version'] == '1.0.2'
+    assert house.get('state')['info']['version'] == '1.0.3'
     assert max(abs(a - b) for a, b in zip(h['RHfix'][-20:], h['truth']['RH'][-20:])) < 3
     day, = house.get(f'days?from={DATE // 1440}&to={DATE // 1440}')
     assert day['zones'][0]['minutes'] in (120, 121) and 0.5 < day['zones'][0]['hours'][0] < 2
@@ -101,7 +108,7 @@ def test_a_wrong_hand(house):
 def test_everything_falls_over(house):
     """服务器掉电（MQTT 服务器和后端同时终止），随后 ESP32 掉电重启：控制正常；全部恢复后，期间的数据完整无缺"""
     house.run(60)
-    house.seen(DATE + 59)
+    house.whole(61)                                                      # 等待此前的数据全部入库，MQTT 服务器已确认但尚未转交后端的消息会随掉电丢失
     house.rig.kill('server'), house.rig.kill('broker')
     house.world.slaves.mute[4] = DATE + 90
     house.run(40)
