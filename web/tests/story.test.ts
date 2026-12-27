@@ -82,8 +82,8 @@ describe('特殊情形', () => {
   /** events 按时间先后给出，时间相对于 t0；z 为分区的最新数据 */
   const t0 = day + 600, dock: CarState = { t: 0, x: 0, v: 0, state: 'dock', zone: 0, id: 0 }
   type Bare = HouseEvent extends infer E ? E extends HouseEvent ? Omit<E, 'n'> : never : never
-  const tell = (now: number, events: Bare[], acts: Act[], z = { doubt: 0, lost: 0, RH: 85 }, car: CarState | null = dock) =>
-    storyOf(events.map((e, n) => ({ ...e, t: t0 + e.t, n }) as HouseEvent).reverse(), acts.map(a => ({ ...a, from: t0 + a.from, to: t0 + a.to })), car && { ...car }, t0 + now, name, () => z)
+  const tell = (now: number, events: Bare[], acts: Act[], z = { doubt: 0, lost: 0, RH: 85 }, car: CarState | null = dock, probe?: { zone: number; t: number }) =>
+    storyOf(events.map((e, n) => ({ ...e, t: t0 + e.t, n }) as HouseEvent).reverse(), acts.map(a => ({ ...a, from: t0 + a.from, to: t0 + a.to })), car && { ...car }, t0 + now, name, () => z, undefined, probe && { ...probe, t: t0 + probe.t })
   const now = (s: ReturnType<typeof tell>) => s?.steps.find(x => x.state === 'now')?.text
   const check = (t: number): Bare => ({ t, type: 'check', zone: 1, rh: 0.4, co2: 5, before: 0.5, after: 0.4 })
 
@@ -113,6 +113,21 @@ describe('特殊情形', () => {
     expect(first('splash', -7.8)).toEqual(['洒水结束，湿度回落', 20])
     expect(first('splash', 6)).toEqual(['地面洒水，湿度上升', 0])
     expect(first('door', 5)).toEqual(['侧门关闭，湿度回升', 20])
+  })
+
+  test('小车测量完成后先行离开，结果尚未到达时，停留在判定原因', () => {
+    const events: Bare[] = [{ t: 0, type: 'doubt', zone: 1, jump: 6 }], z = { doubt: 1, lost: 0, RH: 90 }, probe = { zone: 1, t: 4.9 }
+    const car = (state: CarState['state'], zone = 0) => now(tell(5, events, [], z, { ...dock, x: 6, state, zone }, probe))
+    expect([car('measure', 1), car('idle'), car('back'), car('wait'), car('dock'), car('drive', 2)]).toEqual(['现场测量 3 分钟', '判定原因', '判定原因', '判定原因', '判定原因', '判定原因'])
+    expect(now(tell(5, events, [], z, { ...dock, x: 6, state: 'idle' }))).toBe('判定原因')                            // 刷新页面后没有测量时的记录
+    expect(now(tell(5, [...events, check(5)], [], z, { ...dock, x: 6, state: 'back' }, probe))).toBeUndefined()
+    expect(now(tell(5, events, [], z, null, probe))).toBe('小车离线，恢复连接后前往测点')
+  })
+
+  test('小车从其他分区返回，或测量在通信恢复之前已开始，不视为已测量', () => {
+    const events: Bare[] = [{ t: 0, type: 'lost', zone: 1 }, { t: 1, type: 'found', zone: 1 }], z = { doubt: 1, lost: 0, RH: 85 }, back: CarState = { ...dock, x: 5, state: 'back' }
+    expect(now(tell(16, events, [], z, back, { zone: 4, t: 14.9 }))).toBe('等待小车前往测点')
+    expect(now(tell(5, events, [], z, back, { zone: 1, t: 2.5 }))).toBe('等待小车前往测点')
   })
 
   test('小车未返回结果后，依次显示重新派车、离线、前往与测量', () => {

@@ -38,8 +38,8 @@ function cause(a: Act, ended = false): string {
   }
 }
 
-/** events 新的在前；car 在小车离线时为 null；name 将区号转换为名称；look 返回分区的最新数据；limit 为偏差报警的阈值。无进行中的事件时返回 null */
-export function storyOf(events: HouseEvent[], acts: Act[], car: CarState | null, now: number, name: (zone: number) => string, look: (zone: number) => Pick<ZoneState, 'doubt' | 'lost' | 'RH'> | undefined, limit?: number): Story | null {
+/** events 新的在前；car 在小车离线时为 null；name 将区号转换为名称；look 返回分区的最新数据；limit 为偏差报警的阈值；probe 为小车最近一次测量时的状态。无进行中的事件时返回 null */
+export function storyOf(events: HouseEvent[], acts: Act[], car: CarState | null, now: number, name: (zone: number) => string, look: (zone: number) => Pick<ZoneState, 'doubt' | 'lost' | 'RH'> | undefined, limit?: number, probe?: Pick<CarState, 'zone' | 't'> | null): Story | null {
   const past = events.filter(e => e.t <= now)
   // 从最近一次异常或扰动开始
   const start = past.find(e => e.type === 'doubt' || e.type === 'lost')
@@ -60,8 +60,9 @@ export function storyOf(events: HouseEvent[], acts: Act[], car: CarState | null,
     const check = later.find((e): e is Check => e.type === 'check' && since !== null && e.t >= since), spent = since === null ? 0 : now - since
     const late = later.findLast(e => e.type === 'late'), again = !!late && now - late.t < AGAIN
     const here = !!car && car.zone === zone && (car.state === 'align' || car.state === 'measure')
-    // 测量结束后小车在原处待命，不再给出目标分区；约 1 分钟后收到测量结果
-    const measured = !check && !again && spent >= MEASURE && car?.state === 'idle' && Math.ceil(car.x / WIDE) === zone
+    // 测量结束约 1 分钟后收到结果，其间小车可能待命、返回或前往其他分区，因此以最近一次测量的分区和时间判断
+    const probed = since !== null && !!probe && probe.zone === zone && probe.t - since >= MEASURE && Math.abs(now - probe.t) <= MEASURE
+    const measured = !check && !again && !!car && car.zone !== zone && (probed || spent >= MEASURE && car.state === 'idle' && Math.ceil(car.x / WIDE) === zone)
     const full = doubted && z.RH >= 99.9 && spent > 2 * MEASURE  // 读数处于上限时，测量结果可能无法用于校准，控制器待读数下降后重新派车
     const text = check || measured || since === null || car?.zone === zone ? '小车前往测点' : !car ? '小车离线，恢复连接后前往测点'
       : full ? '读数已达上限，湿度下降后重新测量' : again ? `小车未返回结果，${AGAIN} 分钟后重新派车` : '等待小车前往测点'

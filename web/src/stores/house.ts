@@ -25,6 +25,7 @@ export const useHouse = defineStore('house', () => {
   const online = ref<Online>(GONE)
   const state = shallowRef<State | null>(null)
   const car = shallowRef<CarState | null>(null)
+  const probe = shallowRef<CarState | null>(null)                // 小车最近一次测量时的状态
   const info = shallowRef<Info | null>(null)
   const settings = shallowRef<Settings | null>(null)
   const at = ref(0)                                              // 最近一次收到数据的时间，毫秒；0 表示从未收到
@@ -59,7 +60,7 @@ export const useHouse = defineStore('house', () => {
   const wetLimit = computed(() => { const r = settings.value?.alarms.wet; return r ? (r.on ? r.limit ?? 90 : null) : 90 })
   const name = (z: number) => (z ? settings.value?.zones[z - 1]?.name || `${z} 区` : '整棚')
   const story = computed(() => (now.value === null ? null : storyOf(
-    events.list.value, acts.value, online.value.car ? car.value : null, now.value, name, z => state.value?.zones[z - 1], settings.value?.alarms.bias.limit)))
+    events.list.value, acts.value, online.value.car ? car.value : null, now.value, name, z => state.value?.zones[z - 1], settings.value?.alarms.bias.limit, probe.value)))
 
   let stop = () => {}, saved = 0, mark: Mark | null = null, clock = 0                        // clock：当前大棚最近一次的时间
   let outbox = new Outbox(() => Promise.reject()), retry: ReturnType<typeof setTimeout> | undefined
@@ -107,7 +108,7 @@ export const useHouse = defineStore('house', () => {
     settings.value = old?.settings ?? null
     online.value = old?.online ?? GONE
     at.value = old?.at ?? 0
-    car.value = null
+    car.value = probe.value = null
     ready.value = false
     lists.forEach(l => l.clear())
     if (old) alarms.put(...old.alarms)
@@ -136,6 +137,7 @@ export const useHouse = defineStore('house', () => {
       lists.forEach(l => l.clear())
       told.clear()
       done.value = []
+      probe.value = null
       if (opened) notes.reload()                                 // 其余列表由 resync 获取，农事记录在打开页面时获取
     }
     return back
@@ -157,6 +159,7 @@ export const useHouse = defineStore('house', () => {
       }
       case 'car': {
         car.value = m.data
+        if (m.data.state === 'measure') probe.value = m.data
         const p = film.value ? null : paceOf(mark, m.data.t, performance.now())
         if (!p) break
         mark = p.mark
@@ -233,7 +236,7 @@ export const useHouse = defineStore('house', () => {
     }
     const mine = id.value, old = { state: state.value, car: car.value, online: online.value, info: info.value, settings: settings.value, alarms: new Set(alarms.list.value) }
     const reload = () => {
-      events.reload().then(gone => { if (gone) done.value = [] })                            // 原有事件已清除，说明仿真已重新启动
+      events.reload().then(gone => { if (gone) { done.value = []; probe.value = null } })    // 原有事件已清除，说明仿真已重新启动
       alarms.reload()
       commands.reload().then(() => commands.list.value.forEach(r => outbox.hear(r)))         // 断线期间到达的执行结果
     }

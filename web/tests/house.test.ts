@@ -5,7 +5,7 @@ import { nextTick } from 'vue'
 import { Refused, type Listener, type Source } from '../src/data/source'
 import { useHouse } from '../src/stores/house'
 import { useUpgrade } from '../src/stores/upgrade'
-import type { Alarm, CommandRecord, HouseEvent, HouseItem, Info, Message, Note, SimCommand, Snapshot, State } from '../src/types'
+import type { Alarm, CarState, CommandRecord, HouseEvent, HouseItem, Info, Message, Note, SimCommand, Snapshot, State } from '../src/types'
 import { fakeBrowser } from './browser'
 import { film } from './film'
 
@@ -346,6 +346,50 @@ describe('多个大棚', () => {
     push({ house: '7', topic: 'online', data: online })
     await settle()
     expect([house.none, house.id, house.now]).toEqual([false, '7', 100])
+  })
+})
+
+describe('事件卡片与小车的测量记录', () => {
+  const state = (t: number) => ({ t, zones: Array(4).fill({ doubt: 1, lost: 0, RH: 90 }) }) as unknown as State
+  const doubt = (t: number) => push({ house: '1', topic: 'event', data: { t, n: t, type: 'doubt', zone: 1, jump: 6 } })
+  async function begin(own: Partial<Source> = {}) {
+    const { house } = start({ state: async () => ({ ...snap(100), state: state(100) }), ...own })
+    up()
+    await settle()
+    /** 收到 t 时刻的大棚状态和小车位置后，返回卡片当前的步骤 */
+    return (t: number, mode: CarState['state'], zone: number) => {
+      push({ house: '1', topic: 'state', data: state(Math.floor(t)) })
+      push({ house: '1', topic: 'car', data: { t, x: 7, v: 0, state: mode, zone, id: 100 } })
+      return house.story?.steps.find(x => x.state === 'now')?.text
+    }
+  }
+
+  test('小车测量后离开、结果尚未到达时，停留在判定原因', async () => {
+    const see = await begin()
+    doubt(100)
+    expect([see(104.9, 'measure', 1), see(105.1, 'wait', 0), see(105.4, 'drive', 2)]).toEqual(['现场测量 3 分钟', '判定原因', '判定原因'])
+  })
+
+  test('仿真重新启动后，不采用上一次运行的测量记录', async () => {
+    const see = await begin()
+    see(110.9, 'measure', 1)
+    see(100, 'dock', 0)
+    await settle()
+    see(105, 'drive', 2)
+    doubt(105)
+    expect(see(108.5, 'drive', 2)).toBe('等待小车前往测点')
+  })
+
+  test('仿真在断线期间重新启动，重新连接后不采用上一次运行的测量记录', async () => {
+    let t = 100, events: HouseEvent[] = [{ t: 90, n: 5, type: 'check', zone: 2, rh: 0, co2: 0, before: 0, after: 0 }]
+    const see = await begin({ state: async () => ({ ...snap(t), state: state(t) }), events: async () => events })
+    see(110.9, 'measure', 1)
+    up(false)
+    t = 112                                                      // 新的一次运行已推进到 112，1 区于 107 突变
+    events = [{ t: 107, n: 9, type: 'doubt', zone: 1, jump: 6 }]
+    up()
+    await settle()
+    expect(see(112.4, 'drive', 2)).toBe('等待小车前往测点')
   })
 })
 
