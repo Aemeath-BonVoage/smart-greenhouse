@@ -5,6 +5,7 @@
 #include <string.h>
 #include "esp_app_desc.h"
 #include "esp_chip_info.h"
+#include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_task_wdt.h"
@@ -122,6 +123,8 @@ void net_init(void)
     lock = xSemaphoreCreateMutex();
     acks = xQueueCreate(32, sizeof(int));
     configASSERT(box && lock && acks);
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
 }
 
 static int sent;                            // 最近一次发布的消息编号

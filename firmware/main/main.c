@@ -31,10 +31,10 @@ void app_main(void)
     configASSERT(q_check && q_control && q_fix && q_output && q_result && q_command && g_close);
     store_init();
     log_init();
-#if CONFIG_GH_CLOCK_SNTP
-    clock_init(log_time());
-#endif
     net_init();
+#if CONFIG_GH_CLOCK_SNTP
+    clock_init(log_time());                 // 须在 net_init 之后，对时依赖联网事件
+#endif
     boot_why = update_boot();
     if (!boot_why) boot_why = reset_why();
 

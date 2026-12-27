@@ -57,8 +57,6 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 void board_net_start(void)
 {
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
     if (!conf.ssid[0]) {
         ESP_LOGE("wifi", "未配置 Wi-Fi，控制器离线运行。配置方法见 firmware/README.md");
         return;

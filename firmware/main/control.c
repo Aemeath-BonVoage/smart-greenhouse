@@ -95,7 +95,7 @@ void control_task(void *arg)
 
         if (r.s.t % 60 == 0) {
             save();
-            ESP_LOGI("control", "%02lu:00，湿度 %.1f %.1f %.1f %.1f %%RH", (unsigned long)(r.s.t % GH_DAY / 60),
+            if (r.ready) ESP_LOGI("control", "%02lu:00，湿度 %.1f %.1f %.1f %.1f %%RH", (unsigned long)(r.s.t % GH_DAY / 60),
                      (double)(r.s.zone[0].RH - f.b[0]), (double)(r.s.zone[1].RH - f.b[1]), (double)(r.s.zone[2].RH - f.b[2]), (double)(r.s.zone[3].RH - f.b[3]));
         }
 #ifdef HANG_AT                              // 仅用于看门狗测试，正式固件不编译此段

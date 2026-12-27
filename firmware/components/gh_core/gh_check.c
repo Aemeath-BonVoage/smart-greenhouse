@@ -245,8 +245,11 @@ void gh_check_step(gh_check *k, const gh_sample *s, const float u[GH_Z][GH_D], c
         k->hy[j][z] = s->zone[z].RH;
         k->hc[j][z] = s->zone[z].CO2;
         if (s->ok >> z & 1) {
-            if (i > 0 && k->good[z] == 0) restart(k, z, s), k->born[z] = i;     // 通信中断 15 分钟以上后恢复
-            if (i > 0 && !(k->good[z] & recent)) {                  // 连续 3 分钟以上无有效读数后恢复，派车核实
+            if (i > 0 && k->good[z] == 0) {         // 通信中断 15 分钟以上后恢复，或开机后首次取得读数
+                restart(k, z, s);
+                if (i >= LOST || k->quiet[z] != WARM) k->born[z] = i;           // 首次启动不足 3 分钟时，仍视为早已起算
+            }
+            if (i >= LOST && !(k->good[z] & recent)) {              // 连续 3 分钟以上无有效读数后恢复，派车核实。传感器可能晚于控制器就绪，因此开机不足 3 分钟时不判定
                 renew(k, z);
                 k->quiet[z] = i + QUIET;
                 k->rest[z] = k->rest[z] && i < k->rest[z] + LOOSE ? i + REST : i;

@@ -354,6 +354,29 @@ def test_replaced_while_power_is_off(loop):
     assert sorted(z for _, z, _ in loop.events('check')) == [1, 2, 3, 4] and off(loop, 2) < 1
 
 
+@pytest.mark.parametrize('down, silent, again', [(0, 1, 0), (1, 1, 0), (2, 2, 0), (0, 4, 4)])
+def test_sensors_ready_after_the_controller(loop, down, silent, again):
+    """短暂掉电后传感器晚于控制器就绪：开机后 1～2 min 无读数不判定为通信中断，不重新校准；3 min 以上时逐区校准"""
+    for z in (1, 2, 3, 4):
+        calibrated(loop, z, z)
+    reboot(loop, down)
+    loop.slaves.mute = dict.fromkeys((1, 2, 3, 4), loop.p.t + silent)
+    loop.run(silent + 1)
+    assert sum(z['doubt'] for z in loop.state()['zones']) == again
+    loop.run(70)
+    assert len(loop.events('check')) == again and not loop.events('doubt')
+
+
+@pytest.mark.parametrize('seed', [1, 7])
+@pytest.mark.parametrize('silent', [0, 1, 2])
+def test_first_start_calibrates_each_zone_once(seed, silent):
+    """首次启动时没有已保存的数据，传感器晚 1～2 min 就绪：各分区仅校准一次"""
+    q = Loop(Plant(seed, days=3, faults=False))
+    q.slaves.mute = dict.fromkeys((1, 2, 3, 4), q.p.t + silent)
+    q.run(160)
+    assert sorted(z for _, z, _ in q.events('check')) == [1, 2, 3, 4]
+
+
 def test_loose_contact_does_not_wear_the_car(loop):
     """2 区接触不良，每 20 min 中断 4 min，持续 12 h：小车不反复前往；通信稳定 30 min 后校准一次"""
     for _ in range(36):
